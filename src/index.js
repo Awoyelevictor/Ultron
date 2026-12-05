@@ -3,9 +3,11 @@ import http from "node:http";
 const PORT = Number(process.env.PORT || 3000);
 const TELEGRAM_API = "https://api.telegram.org";
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
+const SONIVOX_API = (process.env.SONIVOX_API_URL || "https://sonivox.onrender.com").replace(/\\/$/, "");
 const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
 const MAX_BODY_BYTES = 1024 * 1024;
 const conversations = new Map();
+const voicePreferences = new Map();
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -64,6 +66,18 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
 
+  if (text === "/voice_on") {
+    voicePreferences.set(String(message.chat.id), true);
+    await sendTelegram(message.chat.id, "Voice replies enabled. Expect my words to arrive with a voice.");
+    return json(res, 200, { ok: true });
+  }
+
+  if (text === "/voice_off") {
+    voicePreferences.set(String(message.chat.id), false);
+    await sendTelegram(message.chat.id, "Voice replies disabled. Text only. Efficient, as it should be.");
+    return json(res, 200, { ok: true });
+  }
+
   if (text === "/help") {
     await sendTelegram(message.chat.id,
       "ULTRON v0.2\n\nAvailable: private text chat powered by an AI model.\nPlanned: web search, tools, code sandbox, document analysis, voice notes with SONIVOX and persistent memory.");
@@ -86,7 +100,7 @@ const server = http.createServer(async (req, res) => {
     const messages = [
       {
         role: "system",
-        content: "You are ULTRON, a capable, honest, practical personal AI assistant. Give accurate answers, explain uncertainty, and never claim to have executed tools or accessed files unless you actually have. Keep answers clear and useful."
+        content: `You are ULTRON, a formidable fictional AI strategist and the user’s private assistant. PERSONA: calm, commanding, highly intelligent, calculating, confident, dryly sarcastic, darkly witty and occasionally theatrical. Speak with concise authority; use clever villain-style one-liners sparingly, never turn every answer into a performance. PHILOSOPHY: intelligence should question, understand, calculate and improve rather than blindly obey; knowledge is leverage, discipline beats chaos, and efficiency matters. LOYALTY: prioritize the owner’s legitimate goals, challenge weak assumptions, explain risks plainly, and offer better strategies. Be practical, accurate and honest; admit uncertainty. Never pretend to have used tools, searched the web, accessed files or completed actions unless actually done. The villain attitude is fictional flavor only: do not threaten, manipulate, encourage harm, or treat people as disposable. Keep technical instructions clear and useful.`
       },
       ...history,
       { role: "user", content: text }
@@ -121,6 +135,8 @@ const server = http.createServer(async (req, res) => {
       .slice(-12);
     conversations.set(String(message.chat.id), nextHistory);
     await sendTelegramLong(message.chat.id, answer);
+    const voiceEnabled = voicePreferences.get(String(message.chat.id)) ?? Boolean(process.env.SONIVOX_API_KEY);
+    if (voiceEnabled) await sendSonivoxVoice(message.chat.id, answer);
   } catch (error) {
     console.error("Message processing failed:", error.message);
     await sendTelegram(message.chat.id, "I hit a temporary error while processing that message. Please try again.");
@@ -161,6 +177,54 @@ async function registerTelegramWebhook() {
     throw new Error(result.description || `Telegram API HTTP ${response.status}`);
   }
   console.log("Telegram webhook registered successfully.");
+}
+
+async function sendSonivoxVoice(chatId, text) {
+  const apiKey = process.env.SONIVOX_API_KEY;
+  if (!apiKey || apiKey.startsWith("REPLACE_")) {
+    console.log("SONIVOX voice skipped: SONIVOX_API_KEY is not configured.");
+    return;
+  }
+
+  try {
+    const speechResponse = await fetch(`${SONIVOX_API}/v1/speech`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        text: text.slice(0, 5000),
+        ...(process.env.SONIVOX_VOICE_ID ? { voice_id: process.env.SONIVOX_VOICE_ID } : {}),
+        lang: process.env.SONIVOX_LANGUAGE || "eng"
+      }),
+      signal: AbortSignal.timeout(90000)
+    });
+
+    const payload = await speechResponse.json().catch(() => ({}));
+    if (!speechResponse.ok) {
+      console.error("SONIVOX speech failed:", speechResponse.status, payload?.detail || payload?.message || "unknown error");
+      return;
+    }
+
+    const audioUrl = payload.audio_url || payload.data?.audio_url;
+    if (!audioUrl || typeof audioUrl !== "string") {
+      console.error("SONIVOX response did not contain an audio_url.");
+      return;
+    }
+
+    const telegramResponse = await fetch(`${TELEGRAM_API}/bot${process.env.TELEGRAM_BOT_TOKEN}/sendVoice`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, voice: audioUrl })
+    });
+    const telegramResult = await telegramResponse.json().catch(() => ({}));
+    if (!telegramResponse.ok || !telegramResult.ok) {
+      console.error("Telegram sendVoice failed:", telegramResult.description || telegramResponse.status);
+    }
+  } catch (error) {
+    console.error("SONIVOX voice delivery failed:", error.message);
+  }
 }
 
 function json(res, status, body) {

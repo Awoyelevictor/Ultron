@@ -3,7 +3,7 @@ import http from "node:http";
 const PORT = Number(process.env.PORT || 3000);
 const TELEGRAM_API = "https://api.telegram.org";
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
-const SONIVOX_API = (process.env.SONIVOX_API_URL || "https://sonivox.onrender.com").replace(/\\/$/, "");
+const SONIVOX_API = (process.env.SONIVOX_API_URL || "https://sonivox.onrender.com").replace(/\/$/, "");
 const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
 const MAX_BODY_BYTES = 1024 * 1024;
 const conversations = new Map();

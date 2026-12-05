@@ -1,102 +1,174 @@
-const MODEL = "@cf/qwen/qwen3.8-27b";
+import http from "node:http";
+
+const PORT = Number(process.env.PORT || 3000);
 const TELEGRAM_API = "https://api.telegram.org";
+const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
+const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
+const MAX_BODY_BYTES = 1024 * 1024;
+const conversations = new Map();
 
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
-    if (request.method === "GET" && url.pathname === "/") {
-      return Response.json({ name: "Ultron", status: "online", version: "0.1.0" });
-    }
-
-    if (request.method !== "POST" || url.pathname !== "/telegram-webhook") {
-      return new Response("Not found", { status: 404 });
-    }
-
-    const webhookSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-    if (!env.TELEGRAM_WEBHOOK_SECRET || webhookSecret !== env.TELEGRAM_WEBHOOK_SECRET) {
-      return new Response("Unauthorized", { status: 401 });
-    }
-
-    let update;
-    try {
-      update = await request.json();
-    } catch {
-      return new Response("Invalid JSON", { status: 400 });
-    }
-
-    // Telegram retries updates if processing fails. Acknowledge non-message updates.
-    const message = update.message;
-    if (!message?.chat || !message?.from) return new Response("OK");
-
-    // Private owner-only access. Group chats are deliberately rejected.
-    const ownerId = String(env.OWNER_TELEGRAM_ID || "");
-    const senderId = String(message.from.id);
-    const isPrivate = message.chat.type === "private";
-    if (!ownerId || senderId !== ownerId || !isPrivate) {
-      if (isPrivate) {
-        await sendTelegram(env, message.chat.id, "This assistant is private.");
-      }
-      return new Response("OK");
-    }
-
-    const text = (message.text || message.caption || "").trim();
-    if (!text) {
-      await sendTelegram(env, message.chat.id, "I can read text right now. Image, document and video support is coming in the next build.");
-      return new Response("OK");
-    }
-
-    if (text === "/start") {
-      await sendTelegram(env, message.chat.id, "ULTRON online.\n\nI'm your private AI assistant. Send me a question to begin.\n\nCommands:\n/help — capabilities\n/reset — clear this chat context (session memory will be added next)");
-      return new Response("OK");
-    }
-
-    if (text === "/help") {
-      await sendTelegram(env, message.chat.id, "ULTRON v0.1\n\nCurrently available: AI text chat powered by Qwen.\nComing next: web search, image/document/video analysis, persistent memory and sandboxed code execution.");
-      return new Response("OK");
-    }
-
-    if (text === "/reset") {
-      await sendTelegram(env, message.chat.id, "There is no saved conversation history yet. Persistent memory is coming next.");
-      return new Response("OK");
-    }
-
-    await sendTelegram(env, message.chat.id, "Thinking…");
-
-    try {
-      const result = await env.AI.run(MODEL, {
-        messages: [
-          {
-            role: "system",
-            content: "You are ULTRON, a capable, honest, practical all-purpose AI assistant. Give accurate answers, explain uncertainty, and never claim to have executed tools or accessed files unless you actually have. For code, provide safe, runnable examples."
-          },
-          { role: "user", content: text }
-        ],
-        max_tokens: 1200
-      });
-
-      const answer = result?.response || result?.choices?.[0]?.message?.content || "I couldn't generate a response. Please try again.";
-      await sendTelegramLong(env, message.chat.id, String(answer));
-    } catch (error) {
-      console.error("Workers AI error:", error);
-      await sendTelegram(env, message.chat.id, "I couldn't reach the AI model just now. Please try again shortly.");
-    }
-
-    return new Response("OK");
+  if (req.method === "GET" && url.pathname === "/") {
+    return json(res, 200, {
+      name: "ULTRON",
+      status: "online",
+      version: "0.2.0",
+      platform: "Render",
+      aiConfigured: Boolean(process.env.OPENROUTER_API_KEY),
+      telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.OWNER_TELEGRAM_ID)
+    });
   }
-};
 
-async function sendTelegram(env, chatId, text) {
-  const response = await fetch(`${TELEGRAM_API}/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+  if (req.method !== "POST" || url.pathname !== "/telegram-webhook") {
+    return json(res, 404, { error: "Not found" });
+  }
+
+  if (!process.env.TELEGRAM_WEBHOOK_SECRET ||
+      req.headers["x-telegram-bot-api-secret-token"] !== process.env.TELEGRAM_WEBHOOK_SECRET) {
+    return json(res, 401, { error: "Unauthorized" });
+  }
+
+  let update;
+  try {
+    update = await readJson(req);
+  } catch (error) {
+    return json(res, error.statusCode || 400, { error: error.message });
+  }
+
+  // Acknowledge Telegram updates that are not ordinary messages.
+  const message = update.message;
+  if (!message?.chat || !message?.from) return json(res, 200, { ok: true });
+
+  const ownerId = String(process.env.OWNER_TELEGRAM_ID || "");
+  const senderId = String(message.from.id);
+  if (!ownerId || senderId !== ownerId || message.chat.type !== "private") {
+    return json(res, 200, { ok: true });
+  }
+
+  if (!process.env.TELEGRAM_BOT_TOKEN) {
+    console.error("TELEGRAM_BOT_TOKEN is not configured");
+    return json(res, 200, { ok: true });
+  }
+
+  const text = String(message.text || "").trim();
+  if (!text) {
+    await sendTelegram(message.chat.id, "I can handle text messages in this first deployment. Voice-note support with SONIVOX is next.");
+    return json(res, 200, { ok: true });
+  }
+
+  if (text === "/start") {
+    await sendTelegram(message.chat.id,
+      "ULTRON online.\n\nI'm your private AI assistant. Send me a message to begin.\n\n/help — capabilities\n/reset — clear temporary conversation context");
+    return json(res, 200, { ok: true });
+  }
+
+  if (text === "/help") {
+    await sendTelegram(message.chat.id,
+      "ULTRON v0.2\n\nAvailable: private text chat powered by an AI model.\nPlanned: web search, tools, code sandbox, document analysis, voice notes with SONIVOX and persistent memory.");
+    return json(res, 200, { ok: true });
+  }
+
+  if (text === "/reset") {
+    conversations.delete(String(message.chat.id));
+    await sendTelegram(message.chat.id, "Temporary conversation context cleared.");
+    return json(res, 200, { ok: true });
+  }
+
+  if (!process.env.OPENROUTER_API_KEY) {
+    await sendTelegram(message.chat.id, "ULTRON is deployed, but its AI key has not been configured yet.");
+    return json(res, 200, { ok: true });
+  }
+
+  try {
+    const history = conversations.get(String(message.chat.id)) || [];
+    const messages = [
+      {
+        role: "system",
+        content: "You are ULTRON, a capable, honest, practical personal AI assistant. Give accurate answers, explain uncertainty, and never claim to have executed tools or accessed files unless you actually have. Keep answers clear and useful."
+      },
+      ...history,
+      { role: "user", content: text }
+    ];
+
+    const response = await fetch(OPENROUTER_API, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron.onrender.com",
+        "X-Title": "ULTRON Telegram Assistant"
+      },
+      body: JSON.stringify({ model: MODEL, messages, temperature: 0.7, max_tokens: 1200 }),
+      signal: AbortSignal.timeout(90000)
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error("AI provider returned", response.status, payload?.error?.message || "unknown error");
+      await sendTelegram(message.chat.id, "The AI service is temporarily unavailable. Please try again later.");
+      return json(res, 200, { ok: true });
+    }
+
+    const answer = payload?.choices?.[0]?.message?.content;
+    if (typeof answer !== "string" || !answer.trim()) {
+      await sendTelegram(message.chat.id, "I couldn't generate a response. Please try again.");
+      return json(res, 200, { ok: true });
+    }
+
+    const nextHistory = [...history, { role: "user", content: text }, { role: "assistant", content: answer }]
+      .slice(-12);
+    conversations.set(String(message.chat.id), nextHistory);
+    await sendTelegramLong(message.chat.id, answer);
+  } catch (error) {
+    console.error("Message processing failed:", error.message);
+    await sendTelegram(message.chat.id, "I hit a temporary error while processing that message. Please try again.");
+  }
+
+  return json(res, 200, { ok: true });
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`ULTRON listening on port ${PORT}`);
+});
+
+function json(res, status, body) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", chunk => {
+      raw += chunk;
+      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) {
+        const error = new Error("Request body too large");
+        error.statusCode = 413;
+        reject(error);
+        req.destroy();
+      }
+    });
+    req.on("end", () => {
+      try { resolve(JSON.parse(raw || "{}")); }
+      catch { reject(new Error("Invalid JSON")); }
+    });
+    req.on("error", reject);
+  });
+}
+
+async function sendTelegram(chatId, text) {
+  const response = await fetch(`${TELEGRAM_API}/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, text })
   });
-  if (!response.ok) console.error("Telegram sendMessage failed:", await response.text());
+  if (!response.ok) console.error("Telegram sendMessage failed:", response.status);
 }
 
-async function sendTelegramLong(env, chatId, text) {
-  const chunks = [];
-  for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
-  for (const chunk of chunks) await sendTelegram(env, chatId, chunk);
+async function sendTelegramLong(chatId, text) {
+  for (let i = 0; i < text.length; i += 4000) {
+    await sendTelegram(chatId, text.slice(i, i + 4000));
+  }
 }

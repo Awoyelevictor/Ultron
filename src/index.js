@@ -114,7 +114,7 @@ const server = http.createServer(async (req, res) => {
         "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron.onrender.com",
         "X-Title": "ULTRON Telegram Assistant"
       },
-      body: JSON.stringify({ model: MODEL, messages, temperature: 0.7, max_tokens: 1200 }),
+      body: JSON.stringify({ model: MODEL, messages, temperature: 0.7, max_tokens: 4000 }),
       signal: AbortSignal.timeout(90000)
     });
 

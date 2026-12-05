@@ -1,5 +1,5 @@
 import http from "node:http";
-import { Document, Packer, Paragraph, HeadingLevel, TextRun, AlignmentType } from "docx";
+import { Document, Packer, Paragraph, HeadingLevel, TextRun } from "docx";
 import ExcelJS from "exceljs";
 import pptxgen from "pptxgenjs";
 import PDFDocument from "pdfkit";
@@ -213,15 +213,15 @@ async function classifyResearchIntent(userText, history) {
 
 
 function detectFileRequest(text) {
-  if (!/\\b(create|make|generate|prepare|build|export|put together|write)\\b/i.test(text)) return null;
-  if (!/\\b(document|docx|word|report|proposal|letter|resume|cv|spreadsheet|excel|xlsx|workbook|powerpoint|pptx|slides|presentation|pdf|csv|markdown|\\.txt|\\.md)\\b/i.test(text)) return null;
+  if (!/\b(create|make|generate|prepare|build|export|put together|write)\b/i.test(text)) return null;
+  if (!/\b(document|docx|word|report|proposal|letter|resume|cv|spreadsheet|excel|xlsx|workbook|powerpoint|pptx|slides|presentation|pdf|csv|markdown|\.txt|\.md)\b/i.test(text)) return null;
   const lower = text.toLowerCase();
   let format = "docx";
-  if (/\\b(excel|xlsx|spreadsheet|workbook|csv)\\b/.test(lower)) format = /\\bcsv\\b/.test(lower) ? "csv" : "xlsx";
-  else if (/\\b(powerpoint|pptx|slides|presentation)\\b/.test(lower)) format = "pptx";
-  else if (/\\bpdf\\b/.test(lower)) format = "pdf";
-  else if (/\\b(markdown|\\.md)\\b/.test(lower)) format = "md";
-  else if (/\\b(txt|text file|\\.txt)\\b/.test(lower)) format = "txt";
+  if (/\b(excel|xlsx|spreadsheet|workbook|csv)\b/.test(lower)) format = /\bcsv\b/.test(lower) ? "csv" : "xlsx";
+  else if (/\b(powerpoint|pptx|slides|presentation)\b/.test(lower)) format = "pptx";
+  else if (/\bpdf\b/.test(lower)) format = "pdf";
+  else if (/\b(markdown|\.md)\b/.test(lower)) format = "md";
+  else if (/\b(txt|text file|\.txt)\b/.test(lower)) format = "txt";
   return { format };
 }
 
@@ -247,7 +247,7 @@ async function createAndSendDocument(chatId, userRequest, request) {
   if (!response.ok) throw new Error("AI document content request failed with HTTP " + response.status);
   const payload = await response.json();
   let raw = payload?.choices?.[0]?.message?.content || "";
-  raw = raw.replace(/^\`\`\`(?:json)?\\s*/i, "").replace(/\\s*\`\`\`$/, "").trim();
+  raw = raw.replace(/^\`\`\`(?:json)?\s*/i, "").replace(/\s*\`\`\`$/, "").trim();
   const data = JSON.parse(raw);
   const base = String(data.filename || data.title || "ultron-document").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 55) || "ultron-document";
   let bytes, filename, mime;

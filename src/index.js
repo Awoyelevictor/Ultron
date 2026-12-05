@@ -137,6 +137,10 @@ const server = http.createServer(async (req, res) => {
     } catch (error) { await sendTelegram(message.chat.id, "I could not update the reminder. Check that Supabase storage is configured."); }
     return json(res, 200, { ok: true });
   }
+  if (isGroupChat && looksLikeReminderRequest(text)) {
+    await sendTelegram(message.chat.id, "Reminders are private to my owner. Ask me in our one-to-one chat to schedule one.");
+    return json(res, 200, { ok: true });
+  }
   if (looksLikeReminderRequest(text)) {
     try { await createReminderFromText(message.from.id, message.chat.id, text); }
     catch (error) { console.error("Reminder creation failed:", error.message); await sendTelegram(message.chat.id, "I could not save that reminder. Make sure Supabase storage is configured, then try again."); }

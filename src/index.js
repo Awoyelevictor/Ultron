@@ -63,11 +63,11 @@ const server = http.createServer(async (req, res) => {
     try { await upsertUltronSettings(message.from.id, message.chat.id); } catch (error) { console.error("ULTRON settings sync failed:", error.message); }
   }
 
-  if (isGroupChat && (/^\\/(?:start|help)(?:@\\w+)?$/i.test(text))) {
+  if (isGroupChat && (/^\/(?:start|help)(?:@\w+)?$/i.test(text))) {
     await sendTelegram(message.chat.id, "ULTRON is present. Address me with @Ultron_strings_bot or reply to one of my messages. I can discuss topics, research the web and retrieve images. Private memory, reminders and owner controls remain unavailable in group chats.");
     return json(res, 200, { ok: true });
   }
-  if (isGroupChat && /^\\/(?:memory|remember|reminders?|cancel_reminder|proactive_on|proactive_off|reset)(?:@\\w+)?(?:\\s|$)/i.test(text)) {
+  if (isGroupChat && /^\/(?:memory|remember|reminders?|cancel_reminder|proactive_on|proactive_off|reset)(?:@\w+)?(?:\s|$)/i.test(text)) {
     await sendTelegram(message.chat.id, "That command is restricted to my owner's private chat. Group conversations stay separate.");
     return json(res, 200, { ok: true });
   }
@@ -267,7 +267,7 @@ function isGroupMessageForUltron(message, text) {
       return entity.user.username?.toLowerCase() === botUsername;
     }
     return false;
-  }) || new RegExp("@"+botUsername+"\\\\b", "i").test(text);
+  }) || new RegExp("@"+botUsername+"\\b", "i").test(text);
   const repliedToBot = Boolean(message.reply_to_message?.from?.is_bot &&
     message.reply_to_message.from.username?.toLowerCase() === botUsername);
   const addressedCommand = new RegExp("^/(?:start|help|voice_on|voice_off)(?:@"+botUsername+")?(?:\\s|$)", "i").test(text);

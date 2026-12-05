@@ -238,7 +238,7 @@ server.listen(PORT, "0.0.0.0", () => {
 
 
 function looksLikeReminderRequest(text) {
-  return /\\b(remind me|set (?:a )?reminder|schedule (?:a )?reminder|don't let me forget|do not let me forget|remember to remind me)\\b/i.test(text);
+  return /\b(remind me|set (?:a )?reminder|schedule (?:a )?reminder|don't let me forget|do not let me forget|remember to remind me)\b/i.test(text);
 }
 
 function formatLagosDate(value) {
@@ -280,7 +280,7 @@ async function createReminderFromText(telegramUserId, chatId, userText) {
   if (!response.ok) throw new Error("Reminder parsing failed with HTTP " + response.status);
   const payload = await response.json();
   let raw = payload?.choices?.[0]?.message?.content || "";
-  raw = raw.replace(/^\\x60\\x60\\x60(?:json)?\\s*/i, "").replace(/\\s*\\x60\\x60\\x60$/, "").trim();
+  raw = raw.replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "").trim();
   const parsed = JSON.parse(raw);
   if (!parsed.isReminder) {
     await sendTelegram(chatId, "I can set a reminder. Tell me the exact date and time, for example: Remind me tomorrow at 4 PM to submit my assignment.");
@@ -312,7 +312,7 @@ async function createReminderFromText(telegramUserId, chatId, userText) {
   });
   const saved = rows[0];
   if (!saved) throw new Error("Reminder was not returned after insert");
-  await sendTelegram(chatId, "Reminder set.\\n\\n" + saved.reminder_text + "\\n\\n" + formatLagosDate(saved.due_at) + "\\nReference: " + saved.code + "\\n\\nI will message you when it is due.");
+  await sendTelegram(chatId, "Reminder set.\n\n" + saved.reminder_text + "\n\n" + formatLagosDate(saved.due_at) + "\nReference: " + saved.code + "\n\nI will message you when it is due.");
 }
 
 async function supabaseRequest(path, options = {}) {

@@ -144,7 +144,7 @@ async function registerTelegramWebhook() {
     return;
   }
 
-  const baseUrl = (process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com").replace(/\\/$/, "");
+  const baseUrl = (process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com").replace(/\/$/, "");
   const response = await fetch(`${TELEGRAM_API}/bot${token}/setWebhook`, {
     method: "POST",
     headers: { "content-type": "application/json" },

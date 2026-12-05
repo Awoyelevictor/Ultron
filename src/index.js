@@ -270,7 +270,7 @@ function isGroupMessageForUltron(message, text) {
   }) || new RegExp("@"+botUsername+"\\\\b", "i").test(text);
   const repliedToBot = Boolean(message.reply_to_message?.from?.is_bot &&
     message.reply_to_message.from.username?.toLowerCase() === botUsername);
-  const addressedCommand = new RegExp("^/(?:start|help|voice_on|voice_off)(?:@"+botUsername+")?(?:\\\\s|$)", "i").test(text);
+  const addressedCommand = new RegExp("^/(?:start|help|voice_on|voice_off)(?:@"+botUsername+")?(?:\\s|$)", "i").test(text);
   return mentioned || repliedToBot || addressedCommand;
 }
 

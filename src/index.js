@@ -76,9 +76,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    const imageQuery = extractImageQuery(text);
+    const intent = await classifyResearchIntent(text, conversations.get(String(message.chat.id)) || []);
+    const explicitImageQuery = extractImageQuery(text);
     const explicitWebQuery = extractWebQuery(text);
-    const needsWeb = Boolean(explicitWebQuery) || (!imageQuery && isTimeSensitiveQuestion(text));
+    const imageQuery = explicitImageQuery || intent.imageQuery;
+    const webQuery = explicitWebQuery || intent.webQuery;
+    const needsWeb = Boolean(webQuery) || (!imageQuery && isTimeSensitiveQuestion(text));
     let webEvidence = "";
     let imageResults = [];
 
@@ -89,7 +92,7 @@ const server = http.createServer(async (req, res) => {
 
     if (needsWeb) {
       try {
-        const results = await searchWeb(explicitWebQuery || text);
+        const results = await searchWeb(webQuery || text);
         webEvidence = formatWebEvidence(results);
         if (!webEvidence) webEvidence = "The search provider returned no usable results.";
       } catch (error) {
@@ -167,6 +170,36 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(`ULTRON listening on port ${PORT}`);
   registerTelegramWebhook().catch(error => console.error("Telegram webhook registration failed:", error.message));
 });
+
+async function classifyResearchIntent(userText, history) {
+  try {
+    const response = await fetch(OPENROUTER_API, {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Tool Router" },
+      body: JSON.stringify({
+        model: MODEL, temperature: 0, max_tokens: 180,
+        messages: [
+          { role: "system", content: "You are ULTRON tool router. Decide if the latest user message needs live web research, internet images, both, or neither. Use web for current/latest facts, news, changing information, claims needing verification, and explicit research/search requests. Use image search when the user asks to see/show/find pictures, photos or images; asks what a visual object looks like; requests visual examples; or a visual is clearly central (landmarks, cars, animals, artwork, products, visual objects). Do NOT fetch images for ordinary definitions, casual chat, code help, abstract concepts, or explanations where images add little. Do not fetch images merely because a person, place or product is mentioned. If uncertain, choose neither. Return ONLY JSON with keys webQuery and imageQuery, each a concise string or null." },
+          ...history.slice(-4),
+          { role: "user", content: userText }
+        ]
+      }),
+      signal: AbortSignal.timeout(25000)
+    });
+    if (!response.ok) throw new Error("Tool router HTTP " + response.status);
+    const payload = await response.json();
+    const raw = payload?.choices?.[0]?.message?.content || "";
+    const cleaned = raw.replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "").trim();
+    const parsed = JSON.parse(cleaned);
+    return {
+      webQuery: typeof parsed.webQuery === "string" && parsed.webQuery.trim() ? parsed.webQuery.trim().slice(0, 400) : null,
+      imageQuery: typeof parsed.imageQuery === "string" && parsed.imageQuery.trim() ? parsed.imageQuery.trim().slice(0, 200) : null
+    };
+  } catch (error) {
+    console.error("Tool intent classification failed; using deterministic rules:", error.message);
+    return { webQuery: isTimeSensitiveQuestion(userText) ? userText : null, imageQuery: null };
+  }
+}
 
 function extractImageQuery(text) {
   const slash = text.match(/^\/images?\s+(.+)/i);

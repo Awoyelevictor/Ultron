@@ -1,77 +1,55 @@
-# ULTRON — Private Telegram AI Assistant
+# ULTRON
 
-ULTRON is a private, Telegram-first AI assistant built on Cloudflare Workers and Workers AI.
+Private Telegram AI assistant, deployed as a Node.js web service on Render.
 
-## Current status
+## Current stage
 
-Version 0.1.0 provides:
-- Telegram webhook integration
-- Owner-only private-chat access control
-- Qwen 3.8 27B text chat through Workers AI
-- Basic commands: /start, /help, /reset
-- Health endpoint at /
+- Private, owner-only Telegram text chat
+- OpenRouter-compatible AI endpoint (default model router: `openrouter/free`)
+- Short in-memory conversation context (cleared on restart or /reset)
+- Telegram webhook secret validation
+- Health endpoint at `/`
 
-Planned capabilities:
-- Web search with source links
-- Image, document and video analysis
-- Persistent conversation memory
-- Sandboxed code execution using Cloudflare Dynamic Workers
-- Multi-step agent tool calling
+Planned: controlled web search, tool execution in an isolated sandbox, document analysis, persistent memory, speech-to-text, and SONIVOX text-to-speech voice notes. Phone calls are intentionally deferred.
 
-## Requirements
+## Required environment variables
 
-- Cloudflare account with Workers AI enabled
-- Telegram bot created with @BotFather
-- Node.js and npm for local development
-- Wrangler CLI (installed through npm)
+Set these in the Render service Environment page. Never commit their values.
 
-## Configure secrets
+- `TELEGRAM_BOT_TOKEN` — token from BotFather
+- `OWNER_TELEGRAM_ID` — your numeric Telegram user ID
+- `TELEGRAM_WEBHOOK_SECRET` — random secret (5–256 chars; Telegram allows letters, digits, underscores and hyphens)
+- `OPENROUTER_API_KEY` — API key from OpenRouter
+- `OPENROUTER_MODEL` — optional; defaults to `openrouter/free`
+- `PUBLIC_APP_URL` — optional; public Render URL used as an API request referer
 
-Install dependencies:
+## Deploy on Render
+
+- Runtime: Node
+- Build command: `npm install`
+- Start command: `npm start`
+- Health check path: `/`
+
+Render supplies `PORT` automatically.
+
+## Configure Telegram webhook
+
+After deployment and after setting the required environment variables, register the webhook using Telegram's `setWebhook` endpoint:
+
+- URL: `https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook`
+- Form fields:
+  - `url=https://<your-render-service>.onrender.com/telegram-webhook`
+  - `secret_token=<TELEGRAM_WEBHOOK_SECRET>`
+
+Do not put the bot token or webhook secret in GitHub, screenshots, or public messages.
+
+## Free-tier notes
+
+OpenRouter free models are rate-limited and availability can change. Render free web services can sleep when idle, so the first request after inactivity may be delayed. Neither service is an unlimited or guaranteed production SLA.
+
+## Local development
 
 ```bash
 npm install
+npm start
 ```
-
-Set production secrets (never commit these values):
-
-```bash
-npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put OWNER_TELEGRAM_ID
-npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
-```
-
-For local development, copy `.dev.vars.example` to `.dev.vars` and fill in the values.
-
-Your Telegram numeric user ID is not your username. Obtain it from a trusted Telegram user-ID bot or a small temporary getUpdates setup before enabling the webhook.
-
-## Deploy
-
-```bash
-npm run deploy
-```
-
-Copy the deployed Worker URL, then register the Telegram webhook:
-
-```bash
-curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
-  -d "url=https://<YOUR_WORKER_DOMAIN>/telegram-webhook" \
-  -d "secret_token=<TELEGRAM_WEBHOOK_SECRET>"
-```
-
-The webhook secret must match the Cloudflare secret exactly. Do not publish the bot token or webhook secret.
-
-## Security model
-
-- Only the configured numeric Telegram owner ID is allowed.
-- Only Telegram private chats are accepted.
-- Telegram webhook requests must include the configured secret header.
-- Generated code execution is NOT enabled in this initial version. It will be added through a separate isolated sandbox with strict limits and no inherited secrets.
-
-## Free-tier note
-
-Cloudflare Workers AI currently has a daily free allocation, subject to Cloudflare's published limits and model availability. Free service is not unlimited; requests can fail after the daily allowance is exhausted.
-
-## License
-
-All rights reserved unless a license is added by the repository owner.

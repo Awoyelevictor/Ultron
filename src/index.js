@@ -228,15 +228,29 @@ async function sendSonivoxVoice(chatId, text) {
         continue;
       }
 
+      // Download the signed SONIVOX audio ourselves, then upload the bytes to Telegram.
+      // Telegram servers may be unable to fetch SONIVOX signed URLs directly.
+      const audioResponse = await fetch(audioUrl, { signal: AbortSignal.timeout(60000) });
+      if (!audioResponse.ok) {
+        console.error(`SONIVOX audio download for segment ${index + 1}/${chunks.length} failed:`, audioResponse.status);
+        continue;
+      }
+
+      const audioBytes = await audioResponse.arrayBuffer();
+      const form = new FormData();
+      form.append("chat_id", String(chatId));
+      form.append("voice", new Blob([audioBytes], { type: "audio/wav" }), `ultron-voice-${index + 1}.wav`);
+
       const telegramResponse = await fetch(`${TELEGRAM_API}/bot${process.env.TELEGRAM_BOT_TOKEN}/sendVoice`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, voice: audioUrl }),
-        signal: AbortSignal.timeout(30000)
+        body: form,
+        signal: AbortSignal.timeout(60000)
       });
       const telegramResult = await telegramResponse.json().catch(() => ({}));
       if (!telegramResponse.ok || !telegramResult.ok) {
         console.error(`Telegram voice segment ${index + 1}/${chunks.length} failed:`, telegramResult.description || telegramResponse.status);
+      } else {
+        console.log(`Telegram voice segment ${index + 1}/${chunks.length} delivered successfully.`);
       }
     } catch (error) {
       console.error(`SONIVOX segment ${index + 1}/${chunks.length} delivery failed:`, error.message);

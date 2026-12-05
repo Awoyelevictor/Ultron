@@ -43,7 +43,7 @@ const server = http.createServer(async (req, res) => {
   catch (error) { return json(res, error.statusCode || 400, { error: error.message }); }
 
   const message = update.message;
-  if (!message?.chat || !message?.from) return json(res, 200, { ok: true });
+  if (!message?.chat || !message?.from || message.from.is_bot) return json(res, 200, { ok: true });
   const ownerId = String(process.env.OWNER_TELEGRAM_ID || "");
   const isPrivateChat = message.chat.type === "private";
   const isOwnerPrivateChat = isPrivateChat && ownerId && String(message.from.id) === ownerId;
@@ -53,7 +53,6 @@ const server = http.createServer(async (req, res) => {
   if (!process.env.TELEGRAM_BOT_TOKEN) return json(res, 200, { ok: true });
 
   const text = String(message.text || message.caption || "").trim();
-  if (isGroupChat && !isGroupMessageForUltron(message, text)) return json(res, 200, { ok: true });
   if (!text) {
     await sendTelegram(message.chat.id, "I can process text messages at the moment. Incoming voice-note transcription is not configured yet.");
     return json(res, 200, { ok: true });

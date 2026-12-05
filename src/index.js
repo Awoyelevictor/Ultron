@@ -1,4 +1,8 @@
 import http from "node:http";
+import { Document, Packer, Paragraph, HeadingLevel, TextRun, AlignmentType } from "docx";
+import ExcelJS from "exceljs";
+import pptxgen from "pptxgenjs";
+import PDFDocument from "pdfkit";
 
 const PORT = Number(process.env.PORT || 3000);
 const TELEGRAM_API = "https://api.telegram.org";
@@ -62,7 +66,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (text === "/help") {
-    await sendTelegram(message.chat.id, "ULTRON v0.3\n\n• AI conversation\n• Live web research with source links\n• Research analysis and feedback\n• Internet image search and Telegram photo delivery\n• SONIVOX spoken replies\n\nSearch example: /search latest AI news\nImage example: /images African architecture");
+    await sendTelegram(message.chat.id, "ULTRON v0.3\n\n• AI conversation\n• Live web research with source links\n• Research analysis and feedback\n• Internet image search and Telegram photo delivery\n• SONIVOX spoken replies\n• Word, Excel, PowerPoint, PDF, CSV and text file creation\n\nSearch example: /search latest AI news\nImage example: /images African architecture\nFile example: Create a PowerPoint about cybersecurity");
     return json(res, 200, { ok: true });
   }
   if (text === "/reset") {
@@ -77,6 +81,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const intent = await classifyResearchIntent(text, conversations.get(String(message.chat.id)) || []);
+    const fileRequest = detectFileRequest(text);
     const explicitImageQuery = extractImageQuery(text);
     const explicitWebQuery = extractWebQuery(text);
     const imageQuery = explicitImageQuery || intent.imageQuery;
@@ -146,6 +151,11 @@ const server = http.createServer(async (req, res) => {
       [...history, { role: "user", content: text }, { role: "assistant", content: answer }].slice(-12));
     await sendTelegramLong(message.chat.id, answer);
 
+    if (fileRequest) {
+      try { await createAndSendDocument(message.chat.id, text, fileRequest); }
+      catch (error) { console.error("Document generation failed:", error.message); await sendTelegram(message.chat.id, "I could not create that file: " + error.message.slice(0, 250)); }
+    }
+
     if (imageQuery) {
       const delivered = await deliverImages(message.chat.id, imageResults);
       if (delivered === 0) await sendTelegram(message.chat.id, "I found image results, but Telegram could not retrieve any of the image files. The search may be blocking direct downloads.");
@@ -199,6 +209,125 @@ async function classifyResearchIntent(userText, history) {
     console.error("Tool intent classification failed; using deterministic rules:", error.message);
     return { webQuery: isTimeSensitiveQuestion(userText) ? userText : null, imageQuery: null };
   }
+}
+
+
+function detectFileRequest(text) {
+  if (!/\\b(create|make|generate|prepare|build|export|put together|write)\\b/i.test(text)) return null;
+  if (!/\\b(document|docx|word|report|proposal|letter|resume|cv|spreadsheet|excel|xlsx|workbook|powerpoint|pptx|slides|presentation|pdf|csv|markdown|\\.txt|\\.md)\\b/i.test(text)) return null;
+  const lower = text.toLowerCase();
+  let format = "docx";
+  if (/\\b(excel|xlsx|spreadsheet|workbook|csv)\\b/.test(lower)) format = /\\bcsv\\b/.test(lower) ? "csv" : "xlsx";
+  else if (/\\b(powerpoint|pptx|slides|presentation)\\b/.test(lower)) format = "pptx";
+  else if (/\\bpdf\\b/.test(lower)) format = "pdf";
+  else if (/\\b(markdown|\\.md)\\b/.test(lower)) format = "md";
+  else if (/\\b(txt|text file|\\.txt)\\b/.test(lower)) format = "txt";
+  return { format };
+}
+
+async function createAndSendDocument(chatId, userRequest, request) {
+  const format = request.format;
+  const schema = format === "xlsx" || format === "csv"
+    ? 'Return JSON only: {"filename":"short-name","title":"Workbook title","sheets":[{"name":"Sheet1","headers":["Column"],"rows":[["value"]]}]}.'
+    : format === "pptx"
+    ? 'Return JSON only: {"filename":"short-name","title":"Presentation title","slides":[{"title":"Slide title","bullets":["point one","point two"],"notes":"optional speaker notes"}]}.'
+    : 'Return JSON only: {"filename":"short-name","title":"Document title","sections":[{"heading":"Section heading","paragraphs":["paragraph"],"bullets":["bullet"]}]}.';
+  const response = await fetch(OPENROUTER_API, {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Document Creator" },
+    body: JSON.stringify({
+      model: MODEL, temperature: 0.25, max_tokens: 5000,
+      messages: [
+        { role: "system", content: "You are a professional document production engine. Create a complete, accurate, well-structured artifact that fulfils the user's request. Do not fabricate personal details, sources, data or credentials. Use clear titles and useful sections. For presentations, create a logical slide sequence with concise bullets. For spreadsheets, provide sensible headers, structured rows and formulas only when appropriate. Return valid JSON only, without Markdown fences. " + schema },
+        { role: "user", content: userRequest }
+      ]
+    }),
+    signal: AbortSignal.timeout(90000)
+  });
+  if (!response.ok) throw new Error("AI document content request failed with HTTP " + response.status);
+  const payload = await response.json();
+  let raw = payload?.choices?.[0]?.message?.content || "";
+  raw = raw.replace(/^\`\`\`(?:json)?\\s*/i, "").replace(/\\s*\`\`\`$/, "").trim();
+  const data = JSON.parse(raw);
+  const base = String(data.filename || data.title || "ultron-document").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 55) || "ultron-document";
+  let bytes, filename, mime;
+  if (format === "docx") {
+    const children = [];
+    children.push(new Paragraph({ text: data.title || "Document", heading: HeadingLevel.TITLE }));
+    for (const section of data.sections || []) {
+      if (section.heading) children.push(new Paragraph({ text: section.heading, heading: HeadingLevel.HEADING_1 }));
+      for (const paragraph of section.paragraphs || []) children.push(new Paragraph({ children: [new TextRun(String(paragraph))], spacing: { after: 180 } }));
+      for (const bullet of section.bullets || []) children.push(new Paragraph({ text: String(bullet), bullet: { indent: 360 }, spacing: { after: 100 } }));
+    }
+    bytes = await Packer.toBuffer(new Document({ sections: [{ children }] }));
+    filename = base + ".docx"; mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  } else if (format === "xlsx" || format === "csv") {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = "ULTRON"; workbook.created = new Date();
+    for (const sheet of data.sheets || []) {
+      const ws = workbook.addWorksheet(String(sheet.name || "Sheet").slice(0, 31));
+      if (sheet.headers?.length) ws.addRow(sheet.headers);
+      for (const row of sheet.rows || []) ws.addRow(row);
+      if (ws.rowCount && ws.columnCount) {
+        ws.getRow(1).font = { bold: true };
+        ws.views = [{ state: "frozen", ySplit: 1 }];
+        ws.columns.forEach((col, i) => { col.width = Math.min(36, Math.max(12, ...ws.getColumn(i + 1).values.map(v => String(v ?? "").length + 2))); });
+      }
+    }
+    if (format === "csv") {
+      const ws = workbook.worksheets[0];
+      const csv = await workbook.csv.writeBuffer({ sheetName: ws?.name });
+      bytes = Buffer.from(csv); filename = base + ".csv"; mime = "text/csv";
+    } else {
+      bytes = Buffer.from(await workbook.xlsx.writeBuffer());
+      filename = base + ".xlsx"; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    }
+  } else if (format === "pptx") {
+    const pptx = new pptxgen(); pptx.layout = "LAYOUT_WIDE"; pptx.author = "ULTRON"; pptx.subject = data.title || "Presentation"; pptx.title = data.title || "Presentation";
+    for (const item of data.slides || []) {
+      const slide = pptx.addSlide();
+      slide.addText(String(item.title || data.title || ""), { x: 0.55, y: 0.35, w: 12.2, h: 0.8, fontSize: 27, bold: true, color: "17365D" });
+      if (item.bullets?.length) slide.addText(item.bullets.map(x => ({ text: String(x), options: { bullet: { indent: 18 }, hanging: 4, breakLine: true } })), { x: 0.8, y: 1.45, w: 11.7, h: 5.2, fontSize: 19, paraSpaceAfterPt: 14, valign: "top", breakLine: false });
+      if (item.notes) slide.addNotes(String(item.notes));
+    }
+    bytes = Buffer.from(await pptx.write({ outputType: "nodebuffer" }));
+    filename = base + ".pptx"; mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  } else if (format === "pdf") {
+    bytes = await new Promise((resolve, reject) => {
+      const doc = new PDFDocument({ margin: 55, size: "A4" }); const chunks = [];
+      doc.on("data", chunk => chunks.push(chunk)); doc.on("end", () => resolve(Buffer.concat(chunks))); doc.on("error", reject);
+      doc.fontSize(22).text(data.title || "Document", { align: "center" }).moveDown();
+      for (const section of data.sections || []) {
+        if (section.heading) doc.fontSize(16).fillColor("#17365D").text(section.heading).moveDown(0.35);
+        doc.fillColor("#222222").fontSize(11);
+        for (const paragraph of section.paragraphs || []) doc.text(String(paragraph), { paragraphGap: 7 }).moveDown(0.3);
+        for (const bullet of section.bullets || []) doc.text("• " + String(bullet), { indent: 15, paragraphGap: 5 });
+        doc.moveDown();
+      }
+      doc.end();
+    });
+    filename = base + ".pdf"; mime = "application/pdf";
+  } else {
+    const lines = [data.title || "Document"];
+    for (const section of data.sections || []) {
+      if (section.heading) lines.push("", "## " + section.heading);
+      lines.push(...(section.paragraphs || []), ...(section.bullets || []).map(x => "- " + x));
+    }
+    const content = format === "md" ? lines.join("\\n") : lines.join("\\n").replace(/^## /gm, "").replace(/^- /gm, "• ");
+    bytes = Buffer.from(content, "utf8"); filename = base + (format === "md" ? ".md" : ".txt"); mime = format === "md" ? "text/markdown" : "text/plain";
+  }
+  await sendTelegramDocument(chatId, bytes, filename, mime, data.title || filename);
+}
+
+async function sendTelegramDocument(chatId, bytes, filename, mime, caption) {
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("caption", String(caption).slice(0, 900));
+  form.append("document", new Blob([bytes], { type: mime }), filename);
+  const response = await fetch(TELEGRAM_API + "/bot" + process.env.TELEGRAM_BOT_TOKEN + "/sendDocument", { method: "POST", body: form, signal: AbortSignal.timeout(60000) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.ok) throw new Error(result.description || "Telegram document upload failed");
+  console.log("Document delivered:", filename, bytes.length, "bytes");
 }
 
 function extractImageQuery(text) {

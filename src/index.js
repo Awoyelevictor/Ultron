@@ -107,8 +107,8 @@ const server = http.createServer(async (req, res) => {
     try {
       const query = new URLSearchParams({ select: "code,reminder_text,due_at", telegram_user_id: "eq." + String(message.from.id), status: "eq.pending", order: "due_at.asc", limit: "20" });
       const reminders = await supabaseRequest("ultron_reminders?" + query.toString());
-      const output = reminders.length ? reminders.map((item, i) => (i + 1) + ". [" + item.code + "] " + item.reminder_text + "\\n   " + formatLagosDate(item.due_at)).join("\\n\\n") : "You have no pending reminders.";
-      await sendTelegramLong(message.chat.id, "Upcoming reminders\\n\\n" + output + "\\n\\nCancel one with /cancel_reminder CODE");
+      const output = reminders.length ? reminders.map((item, i) => (i + 1) + ". [" + item.code + "] " + item.reminder_text + "\n   " + formatLagosDate(item.due_at)).join("\n\n") : "You have no pending reminders.";
+      await sendTelegramLong(message.chat.id, "Upcoming reminders\n\n" + output + "\n\nCancel one with /cancel_reminder CODE");
     } catch (error) { await sendTelegram(message.chat.id, "Reminder storage is not connected yet. Add SUPABASE_SERVICE_ROLE_KEY to Render."); }
     return json(res, 200, { ok: true });
   }

@@ -4,7 +4,9 @@ const PORT = Number(process.env.PORT || 3000);
 const TELEGRAM_API = "https://api.telegram.org";
 const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
 const SONIVOX_API = (process.env.SONIVOX_API_URL || "https://sonivox.onrender.com").replace(/\/$/, "");
-const BRAVE_API = "https://api.search.brave.com/res/v1";
+const TAVILY_API = "https://api.tavily.com/search";
+const OPENVERSE_API = "https://api.openverse.org/v1/images/";
+const COMMONS_API = "https://commons.wikimedia.org/w/api.php";
 const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
 const MAX_BODY_BYTES = 1024 * 1024;
 const conversations = new Map();
@@ -18,7 +20,8 @@ const server = http.createServer(async (req, res) => {
       name: "ULTRON", status: "online", version: "0.3.0", platform: "Render",
       aiConfigured: Boolean(process.env.OPENROUTER_API_KEY),
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.OWNER_TELEGRAM_ID),
-      webSearchConfigured: Boolean(process.env.BRAVE_SEARCH_API_KEY)
+      webSearchConfigured: Boolean(process.env.TAVILY_API_KEY && !process.env.TAVILY_API_KEY.startsWith("REPLACE_")),
+      imageSearchConfigured: true
     });
   }
 
@@ -79,8 +82,8 @@ const server = http.createServer(async (req, res) => {
     let webEvidence = "";
     let imageResults = [];
 
-    if ((needsWeb || imageQuery) && !process.env.BRAVE_SEARCH_API_KEY) {
-      await sendTelegram(message.chat.id, "Internet search is not configured yet. Add BRAVE_SEARCH_API_KEY to the Render environment to enable web and image search.");
+    if (needsWeb && (!process.env.TAVILY_API_KEY || process.env.TAVILY_API_KEY.startsWith("REPLACE_"))) {
+      await sendTelegram(message.chat.id, "Web research is not configured yet. Add TAVILY_API_KEY to the Render environment. Image search works without an API key.");
       return json(res, 200, { ok: true });
     }
 
@@ -193,40 +196,56 @@ function isTimeSensitiveQuestion(text) {
   return /\b(latest|current|currently|today|tonight|this week|this month|recent|breaking|news|2026|price now|exchange rate|weather|who is the (?:current|new)|what happened|release date|updates?)\b/i.test(text);
 }
 
-async function braveRequest(path, params) {
-  const key = process.env.BRAVE_SEARCH_API_KEY;
-  if (!key || key.startsWith("REPLACE_")) throw new Error("BRAVE_SEARCH_API_KEY is missing");
-  const url = new URL(`${BRAVE_API}/${path}`);
-  for (const [name, value] of Object.entries(params)) url.searchParams.set(name, String(value));
-  const response = await fetch(url, {
-    headers: { "Accept": "application/json", "X-Subscription-Token": key },
-    signal: AbortSignal.timeout(25000)
-  });
-  if (!response.ok) throw new Error(`Brave API HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
-  return response.json();
-}
-
 async function searchWeb(query) {
-  const data = await braveRequest("llm/context", { q: query });
-  return (data.grounding?.generic || []).slice(0, 6);
+  const key = process.env.TAVILY_API_KEY;
+  if (!key || key.startsWith("REPLACE_")) throw new Error("TAVILY_API_KEY is missing");
+  const response = await fetch(TAVILY_API, {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: String(query).slice(0, 400), search_depth: "basic", topic: "general", max_results: 6, include_answer: false }),
+    signal: AbortSignal.timeout(30000)
+  });
+  if (!response.ok) throw new Error("Tavily API HTTP " + response.status + ": " + (await response.text()).slice(0, 300));
+  const data = await response.json();
+  return (data.results || []).slice(0, 6).map(item => ({ title: item.title || "Untitled", url: item.url || "", content: item.content || "" }));
 }
 
 function formatWebEvidence(results) {
-  return results.map((item, index) => {
-    const snippets = (item.snippets || []).slice(0, 3).join("\n");
-    return `[${index + 1}] ${item.title || "Untitled"}\nURL: ${item.url || ""}\n${snippets}`;
-  }).join("\n\n");
+  return results.map((item, index) => "[" + (index + 1) + "] " + item.title + "\nURL: " + item.url + "\n" + item.content).join("\n\n");
 }
 
 async function searchImages(query) {
-  const data = await braveRequest("images/search", { q: query, count: 5, safesearch: "strict" });
-  return (data.results || []).slice(0, 5);
+  const url = new URL(OPENVERSE_API);
+  url.searchParams.set("q", query);
+  url.searchParams.set("page_size", "5");
+  url.searchParams.set("mature", "false");
+  try {
+    const response = await fetch(url, { headers: { "Accept": "application/json", "User-Agent": "ULTRON Telegram Assistant/1.0" }, signal: AbortSignal.timeout(25000) });
+    if (!response.ok) throw new Error("Openverse API HTTP " + response.status);
+    const data = await response.json();
+    const images = (data.results || []).map(item => ({ title: item.title || "Openly licensed image", imageUrl: item.thumbnail || item.url, url: item.foreign_landing_url || item.url, creator: item.creator || "Unknown creator", license: [item.license, item.license_version].filter(Boolean).join(" "), attribution: item.attribution || "" })).filter(item => item.imageUrl && item.imageUrl.startsWith("https://"));
+    if (images.length) return images;
+  } catch (error) { console.error("Openverse image search failed; trying Wikimedia Commons:", error.message); }
+  return searchWikimediaImages(query);
 }
 
+async function searchWikimediaImages(query) {
+  const url = new URL(COMMONS_API);
+  const params = { action: "query", format: "json", generator: "search", gsrsearch: "filetype:bitmap " + query, gsrnamespace: "6", gsrlimit: "5", prop: "imageinfo", iiprop: "url|extmetadata", iiurlwidth: "1200" };
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  const response = await fetch(url, { headers: { "Accept": "application/json", "User-Agent": "ULTRON Telegram Assistant/1.0" }, signal: AbortSignal.timeout(25000) });
+  if (!response.ok) throw new Error("Wikimedia Commons API HTTP " + response.status);
+  const data = await response.json();
+  return Object.values(data.query?.pages || {}).map(page => {
+    const info = page.imageinfo?.[0] || {}; const meta = info.extmetadata || {};
+    const plain = value => String(value?.value || "").replace(/<[^>]*>/g, "").trim();
+    return { title: page.title || "Wikimedia Commons image", imageUrl: info.thumburl || info.url, url: info.descriptionurl || "", creator: plain(meta.Artist) || "Wikimedia Commons contributor", license: plain(meta.LicenseShortName) || "See file page for licence", attribution: plain(meta.Attribution) || "" };
+  }).filter(item => item.imageUrl && item.imageUrl.startsWith("https://"));
+}
 async function deliverImages(chatId, results) {
   let delivered = 0;
   for (const item of results.slice(0, 4)) {
-    const imageUrl = item.properties?.url || item.thumbnail?.src;
+    const imageUrl = item.imageUrl || item.properties?.url || item.thumbnail?.src;
     if (!imageUrl || !imageUrl.startsWith("https://")) continue;
     try {
       const response = await fetch(imageUrl, { signal: AbortSignal.timeout(15000) });
@@ -240,7 +259,7 @@ async function deliverImages(chatId, results) {
       const ext = type.includes("png") ? "png" : type.includes("webp") ? "webp" : type.includes("gif") ? "gif" : "jpg";
       form.append("photo", new Blob([bytes], { type }), `ultron-image-${delivered + 1}.${ext}`);
       const source = item.url || item.source || "";
-      const caption = [item.title || "Image result", source].filter(Boolean).join("\n").slice(0, 1000);
+      const caption = [item.title || "Image result", item.creator ? "Creator: " + item.creator : "", item.license ? "Licence: " + item.license : "", item.attribution || "", source].filter(Boolean).join("\n").slice(0, 1000);
       form.append("caption", caption);
       const sent = await fetch(`${TELEGRAM_API}/bot${process.env.TELEGRAM_BOT_TOKEN}/sendPhoto`, {
         method: "POST", body: form, signal: AbortSignal.timeout(30000)

@@ -186,45 +186,77 @@ async function sendSonivoxVoice(chatId, text) {
     return;
   }
 
-  try {
-    const speechResponse = await fetch(`${SONIVOX_API}/v1/speech`, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        text: text.slice(0, 5000),
-        ...(process.env.SONIVOX_VOICE_ID ? { voice_id: process.env.SONIVOX_VOICE_ID } : {}),
-        lang: process.env.SONIVOX_LANGUAGE || "eng"
-      }),
-      signal: AbortSignal.timeout(90000)
-    });
+  // SONIVOX /v1/speech accepts at most 1,000 characters per request.
+  // Split longer replies into sequential chunks instead of truncating them.
+  const chunks = splitTextForSonivox(text, 1000);
+  console.log(`SONIVOX: generating ${chunks.length} voice segment(s) for ${text.length} characters.`);
 
-    const payload = await speechResponse.json().catch(() => ({}));
-    if (!speechResponse.ok) {
-      console.error("SONIVOX speech failed:", speechResponse.status, payload?.detail || payload?.message || "unknown error");
-      return;
-    }
+  for (let index = 0; index < chunks.length; index++) {
+    try {
+      const speechResponse = await fetch(`${SONIVOX_API}/v1/speech`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${apiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          text: chunks[index],
+          ...(process.env.SONIVOX_VOICE_ID ? { voice_id: process.env.SONIVOX_VOICE_ID } : {}),
+          lang: process.env.SONIVOX_LANGUAGE || "eng"
+        }),
+        signal: AbortSignal.timeout(120000)
+      });
 
-    const audioUrl = payload.audio_url || payload.data?.audio_url;
-    if (!audioUrl || typeof audioUrl !== "string") {
-      console.error("SONIVOX response did not contain an audio_url.");
-      return;
-    }
+      const payload = await speechResponse.json().catch(() => ({}));
+      if (!speechResponse.ok) {
+        console.error(`SONIVOX segment ${index + 1}/${chunks.length} failed:`, speechResponse.status, payload?.detail || payload?.message || "unknown error");
+        continue;
+      }
 
-    const telegramResponse = await fetch(`${TELEGRAM_API}/bot${process.env.TELEGRAM_BOT_TOKEN}/sendVoice`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, voice: audioUrl })
-    });
-    const telegramResult = await telegramResponse.json().catch(() => ({}));
-    if (!telegramResponse.ok || !telegramResult.ok) {
-      console.error("Telegram sendVoice failed:", telegramResult.description || telegramResponse.status);
+      const audioUrl = payload.audio_url;
+      if (!audioUrl || typeof audioUrl !== "string") {
+        console.error(`SONIVOX segment ${index + 1}/${chunks.length}: response did not contain audio_url.`);
+        continue;
+      }
+
+      const telegramResponse = await fetch(`${TELEGRAM_API}/bot${process.env.TELEGRAM_BOT_TOKEN}/sendVoice`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, voice: audioUrl }),
+        signal: AbortSignal.timeout(30000)
+      });
+      const telegramResult = await telegramResponse.json().catch(() => ({}));
+      if (!telegramResponse.ok || !telegramResult.ok) {
+        console.error(`Telegram voice segment ${index + 1}/${chunks.length} failed:`, telegramResult.description || telegramResponse.status);
+      }
+    } catch (error) {
+      console.error(`SONIVOX segment ${index + 1}/${chunks.length} delivery failed:`, error.message);
     }
-  } catch (error) {
-    console.error("SONIVOX voice delivery failed:", error.message);
   }
+}
+
+function splitTextForSonivox(value, maxLength = 1000) {
+  const remaining = String(value || "").trim();
+  if (!remaining) return [];
+
+  const chunks = [];
+  let rest = remaining;
+
+  while (rest.length > maxLength) {
+    let splitAt = rest.lastIndexOf("\\n", maxLength);
+    if (splitAt < maxLength * 0.5) splitAt = rest.lastIndexOf(". ", maxLength);
+    if (splitAt < maxLength * 0.5) splitAt = rest.lastIndexOf("! ", maxLength);
+    if (splitAt < maxLength * 0.5) splitAt = rest.lastIndexOf("? ", maxLength);
+    if (splitAt < maxLength * 0.5) splitAt = rest.lastIndexOf(" ", maxLength);
+    if (splitAt < 1) splitAt = maxLength;
+
+    const chunk = rest.slice(0, splitAt).trim();
+    if (chunk) chunks.push(chunk);
+    rest = rest.slice(splitAt).trim();
+  }
+
+  if (rest) chunks.push(rest);
+  return chunks;
 }
 
 function json(res, status, body) {

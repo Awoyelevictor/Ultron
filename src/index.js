@@ -131,7 +131,37 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`ULTRON listening on port ${PORT}`);
+  registerTelegramWebhook().catch(error => {
+    console.error("Telegram webhook registration failed:", error.message);
+  });
 });
+
+async function registerTelegramWebhook() {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  if (!token || !secret || token.startsWith("REPLACE_") || secret.startsWith("REPLACE_")) {
+    console.log("Telegram webhook registration skipped: credentials are missing or placeholders.");
+    return;
+  }
+
+  const baseUrl = (process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com").replace(/\\/$/, "");
+  const response = await fetch(`${TELEGRAM_API}/bot${token}/setWebhook`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      url: `${baseUrl}/telegram-webhook`,
+      secret_token: secret,
+      allowed_updates: ["message"],
+      drop_pending_updates: true
+    }),
+    signal: AbortSignal.timeout(20000)
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.ok) {
+    throw new Error(result.description || `Telegram API HTTP ${response.status}`);
+  }
+  console.log("Telegram webhook registered successfully.");
+}
 
 function json(res, status, body) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });

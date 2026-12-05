@@ -243,7 +243,7 @@ function splitTextForSonivox(value, maxLength = 1000) {
   let rest = remaining;
 
   while (rest.length > maxLength) {
-    let splitAt = rest.lastIndexOf("\\n", maxLength);
+    let splitAt = rest.lastIndexOf("\n", maxLength);
     if (splitAt < maxLength * 0.5) splitAt = rest.lastIndexOf(". ", maxLength);
     if (splitAt < maxLength * 0.5) splitAt = rest.lastIndexOf("! ", maxLength);
     if (splitAt < maxLength * 0.5) splitAt = rest.lastIndexOf("? ", maxLength);

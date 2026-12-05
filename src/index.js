@@ -54,8 +54,10 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
 
+  try { await upsertUltronSettings(message.from.id, message.chat.id); } catch (error) { console.error("ULTRON settings sync failed:", error.message); }
+
   if (text === "/start") {
-    await sendTelegram(message.chat.id, "ULTRON online.\n\nYour private AI assistant is ready. I can research the web, analyze findings, and send images when search is configured.\n\n/help — capabilities\n/voice_on — enable spoken replies\n/voice_off — text only\n/memory — inspect long-term memory\n/remember <fact> — save a fact\n/reset — clear temporary context only");
+    await sendTelegram(message.chat.id, "ULTRON online.\n\nYour private AI assistant is ready. I can research the web, analyze findings, send images, create files, remember useful context, and deliver scheduled reminders. I will also send a 7:00 AM Nigeria-time briefing and occasional project check-ins.\n\n/help — capabilities\n/reminders — upcoming reminders\n/proactive_on or /proactive_off — control autonomous messages\n/voice_on — enable spoken replies\n/voice_off — text only\n/memory — inspect long-term memory\n/remember <fact> — save a fact\n/reset — clear temporary context only");
     return json(res, 200, { ok: true });
   }
   if (text === "/voice_on") {
@@ -69,7 +71,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (text === "/help") {
-    await sendTelegram(message.chat.id, "ULTRON v0.3\n\n• AI conversation\n• Live web research with source links\n• Research analysis and feedback\n• Internet image search and Telegram photo delivery\n• SONIVOX spoken replies\n• Word, Excel, PowerPoint, PDF, CSV and text file creation\n• Persistent memory across restarts (/memory, /remember)\n\nSearch example: /search latest AI news\nImage example: /images African architecture\nFile example: Create a PowerPoint about cybersecurity");
+    await sendTelegram(message.chat.id, "ULTRON v0.4\n\n• AI conversation, web research and image retrieval\n• SONIVOX spoken replies\n• Word, Excel, PowerPoint, PDF, CSV and text file creation\n• Persistent memory across restarts (/memory, /remember)\n• Natural-language one-time reminders\n• Daily 7:00 AM Nigeria-time briefing and inactivity check-ins\n\nReminder example: Remind me tomorrow at 4 PM to submit my assignment\n/reminders — list pending reminders\n/cancel_reminder CODE — cancel a reminder\n/proactive_off — pause briefings and check-ins\n/proactive_on — resume them\n\nSearch example: /search latest AI news\nImage example: /images African architecture\nFile example: Create a PowerPoint about cybersecurity");
     return json(res, 200, { ok: true });
   }
   if (text === "/reset") {
@@ -91,6 +93,37 @@ const server = http.createServer(async (req, res) => {
       const saved = await savePersistentMemory(fact, "profile", "explicit");
       await sendTelegram(message.chat.id, saved ? "Stored in long-term memory." : "I could not store that. It may be a duplicate, too long, or contain sensitive information.");
     } catch (error) { await sendTelegram(message.chat.id, "Memory storage is not connected yet. Add SUPABASE_SERVICE_ROLE_KEY to Render."); }
+    return json(res, 200, { ok: true });
+  }
+  if (text === "/proactive_on" || text === "/proactive_off") {
+    const enabled = text === "/proactive_on";
+    try {
+      await upsertUltronSettings(message.from.id, message.chat.id, enabled);
+      await sendTelegram(message.chat.id, enabled ? "Autonomous briefings and project check-ins are enabled. Morning briefing: 7:00 AM Nigeria time." : "Autonomous briefings and project check-ins paused. Scheduled reminders will still be delivered.");
+    } catch (error) { await sendTelegram(message.chat.id, "Settings storage is unavailable. Add SUPABASE_SERVICE_ROLE_KEY to Render."); }
+    return json(res, 200, { ok: true });
+  }
+  if (text === "/reminders") {
+    try {
+      const query = new URLSearchParams({ select: "code,reminder_text,due_at", telegram_user_id: "eq." + String(message.from.id), status: "eq.pending", order: "due_at.asc", limit: "20" });
+      const reminders = await supabaseRequest("ultron_reminders?" + query.toString());
+      const output = reminders.length ? reminders.map((item, i) => (i + 1) + ". [" + item.code + "] " + item.reminder_text + "\\n   " + formatLagosDate(item.due_at)).join("\\n\\n") : "You have no pending reminders.";
+      await sendTelegramLong(message.chat.id, "Upcoming reminders\\n\\n" + output + "\\n\\nCancel one with /cancel_reminder CODE");
+    } catch (error) { await sendTelegram(message.chat.id, "Reminder storage is not connected yet. Add SUPABASE_SERVICE_ROLE_KEY to Render."); }
+    return json(res, 200, { ok: true });
+  }
+  if (text.startsWith("/cancel_reminder ")) {
+    const code = text.slice(17).trim().toUpperCase();
+    try {
+      const query = new URLSearchParams({ code: "eq." + code, telegram_user_id: "eq." + String(message.from.id), status: "eq.pending" });
+      const rows = await supabaseRequest("ultron_reminders?" + query.toString(), { method: "PATCH", headers: { "Prefer": "return=representation" }, body: JSON.stringify({ status: "cancelled" }) });
+      await sendTelegram(message.chat.id, rows.length ? "Reminder " + code + " cancelled." : "I could not find a pending reminder with code " + code + ".");
+    } catch (error) { await sendTelegram(message.chat.id, "I could not update the reminder. Check that Supabase storage is configured."); }
+    return json(res, 200, { ok: true });
+  }
+  if (looksLikeReminderRequest(text)) {
+    try { await createReminderFromText(message.from.id, message.chat.id, text); }
+    catch (error) { console.error("Reminder creation failed:", error.message); await sendTelegram(message.chat.id, "I could not save that reminder. Make sure Supabase storage is configured, then try again."); }
     return json(res, 200, { ok: true });
   }
   if (!process.env.OPENROUTER_API_KEY) {
@@ -203,6 +236,84 @@ server.listen(PORT, "0.0.0.0", () => {
   registerTelegramWebhook().catch(error => console.error("Telegram webhook registration failed:", error.message));
 });
 
+
+function looksLikeReminderRequest(text) {
+  return /\\b(remind me|set (?:a )?reminder|schedule (?:a )?reminder|don't let me forget|do not let me forget|remember to remind me)\\b/i.test(text);
+}
+
+function formatLagosDate(value) {
+  return new Intl.DateTimeFormat("en-NG", { timeZone: "Africa/Lagos", dateStyle: "full", timeStyle: "short" }).format(new Date(value)) + " (Nigeria time)";
+}
+
+async function upsertUltronSettings(telegramUserId, chatId, proactiveEnabled) {
+  const body = {
+    telegram_user_id: String(telegramUserId),
+    chat_id: String(chatId),
+    timezone: "Africa/Lagos",
+    last_interaction_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    ...(typeof proactiveEnabled === "boolean" ? { proactive_enabled: proactiveEnabled } : {})
+  };
+  await supabaseRequest("ultron_settings?on_conflict=telegram_user_id", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify(body)
+  });
+}
+
+async function createReminderFromText(telegramUserId, chatId, userText) {
+  if (!process.env.OPENROUTER_API_KEY) throw new Error("OpenRouter is not configured");
+  const now = new Date();
+  const localNow = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lagos", dateStyle: "full", timeStyle: "long", hourCycle: "h23" }).format(now);
+  const response = await fetch(OPENROUTER_API, {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Reminder Parser" },
+    body: JSON.stringify({
+      model: MODEL, temperature: 0, max_tokens: 350,
+      messages: [
+        { role: "system", content: 'Extract a one-time reminder from the user message. Current instant: ' + now.toISOString() + '. Current local time in Africa/Lagos (UTC+1): ' + localNow + '. Interpret relative dates using Africa/Lagos. Return ONLY JSON: {"isReminder":true,"reminderText":"short action to remind about","dueAtUtc":"ISO-8601 UTC timestamp or null","clarification":"short question or null"}. The reminder must contain an explicit future date AND time. If the user gave a date but no time, ask for the time. If the time is given but date is missing, ask for the date. Do not guess a missing date or time. If date/time is ambiguous, ask one concise clarification. Do not create a reminder for a past time. Convert the intended local time to UTC correctly. Do not treat questions about reminders as a request to create one.' },
+        { role: "user", content: String(userText).slice(0, 1500) }
+      ]
+    }),
+    signal: AbortSignal.timeout(30000)
+  });
+  if (!response.ok) throw new Error("Reminder parsing failed with HTTP " + response.status);
+  const payload = await response.json();
+  let raw = payload?.choices?.[0]?.message?.content || "";
+  raw = raw.replace(/^\\x60\\x60\\x60(?:json)?\\s*/i, "").replace(/\\s*\\x60\\x60\\x60$/, "").trim();
+  const parsed = JSON.parse(raw);
+  if (!parsed.isReminder) {
+    await sendTelegram(chatId, "I can set a reminder. Tell me the exact date and time, for example: Remind me tomorrow at 4 PM to submit my assignment.");
+    return;
+  }
+  if (parsed.clarification || !parsed.dueAtUtc) {
+    await sendTelegram(chatId, parsed.clarification || "What exact date and time should I remind you?");
+    return;
+  }
+  const due = new Date(parsed.dueAtUtc);
+  if (!Number.isFinite(due.getTime()) || due.getTime() <= Date.now() + 30000) {
+    await sendTelegram(chatId, "That time appears to be in the past or unclear. Give me a future date and time in Nigeria time.");
+    return;
+  }
+  if (due.getTime() > Date.now() + 366 * 24 * 60 * 60 * 1000) {
+    await sendTelegram(chatId, "I can schedule reminders up to one year ahead. Choose a nearer date.");
+    return;
+  }
+  const rows = await supabaseRequest("ultron_reminders", {
+    method: "POST",
+    headers: { "Prefer": "return=representation" },
+    body: JSON.stringify({
+      telegram_user_id: String(telegramUserId),
+      chat_id: String(chatId),
+      reminder_text: String(parsed.reminderText || userText).slice(0, 1000),
+      due_at: due.toISOString(),
+      timezone: "Africa/Lagos"
+    })
+  });
+  const saved = rows[0];
+  if (!saved) throw new Error("Reminder was not returned after insert");
+  await sendTelegram(chatId, "Reminder set.\\n\\n" + saved.reminder_text + "\\n\\n" + formatLagosDate(saved.due_at) + "\\nReference: " + saved.code + "\\n\\nI will message you when it is due.");
+}
 
 async function supabaseRequest(path, options = {}) {
   const base = process.env.SUPABASE_URL;

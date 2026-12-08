@@ -91,6 +91,9 @@ async def lifespan(app: FastAPI):
                             if event.is_private and sender_id == owner_id and message_text:
                                 pending_key = (chat_id, sender_id)
                                 pending = pending_outbound_messages.get(pending_key)
+                                if pending and time.time() - pending.get("created_at", 0) > 600:
+                                    pending_outbound_messages.pop(pending_key, None)
+                                    pending = None
                                 normalized_private = " ".join(message_text.lower().split())
                                 if pending and normalized_private in ("confirm send", "confirm", "send it"):
                                     try:
@@ -107,7 +110,7 @@ async def lifespan(app: FastAPI):
                                     await event.respond("Pending message cancelled.")
                                     return
                                 match = re.search(
-                                    r"(?:message|text|send\s+(?:a\s+)?message\s+to)\s+(\+?\d[\d\s().-]{7,}\d)\s+(?:and\s+say|saying|say|:)\s+(.+)$",
+                                    r"(?:message|text|tell|send\s+(?:a\s+)?message\s+to)\s+(?:(?:him|her|them|this\s+person|this\s+contact)\s+)?(?:at\s+)?(\+?\d[\d\s().-]{7,}\d)\s+(?:and\s+say|saying|say|:)\s+(.+)$",
                                     message_text, re.IGNORECASE
                                 )
                                 if match:

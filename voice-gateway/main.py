@@ -164,7 +164,7 @@ async def lifespan(app: FastAPI):
                             if event.is_group and message_text:
                                 normalized = " ".join(message_text.lower().split())
                                 action = None
-                                invite_match = re.search(r"\\b(?:invite|add)\\s+(@[A-Za-z0-9_]{5,})\\b", message_text, re.IGNORECASE)
+                                invite_match = re.search(r"\b(?:invite|add)\s+(@[A-Za-z0-9_]{5,})\b", message_text, re.IGNORECASE)
                                 invite_username = invite_match.group(1) if invite_match else None
                                 if invite_username:
                                     action = "invite"

@@ -114,7 +114,6 @@ const server = http.createServer(async (req, res) => {
       } else {
         attachmentContext += "\nIMAGE RECEIVED, but visual analysis is not configured. Add GEMINI_API_KEY for the free-tier Gemini vision fallback; do not pretend to have inspected the image.";
       }
-      imagePart = null;
     }
 
     try {

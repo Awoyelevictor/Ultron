@@ -75,7 +75,8 @@ async def lifespan(app: FastAPI):
                             except Exception:
                                 pass
 
-                me = await telegram_client.get_me()                state.update(
+                me = await telegram_client.get_me()
+                state.update(
                     telegram_session="connected",
                     voice_transport="initialized",
                     messaging="listening" if owner_id and gateway_secret else "not_configured",

@@ -164,7 +164,11 @@ async def lifespan(app: FastAPI):
                             if event.is_group and message_text:
                                 normalized = " ".join(message_text.lower().split())
                                 action = None
-                                if any(term in normalized for term in (
+                                invite_match = re.search(r"\\b(?:invite|add)\\s+(@[A-Za-z0-9_]{5,})\\b", message_text, re.IGNORECASE)
+                                invite_username = invite_match.group(1) if invite_match else None
+                                if invite_username:
+                                    action = "invite"
+                                elif any(term in normalized for term in (
                                     "remove this person", "remove this user", "kick this person",
                                     "kick this user", "remove him", "remove her", "kick him",
                                     "kick her", "remove this member", "kick this member"
@@ -186,6 +190,14 @@ async def lifespan(app: FastAPI):
                                     command = normalized.split(maxsplit=1)[1] if len(normalized.split(maxsplit=1)) > 1 else "help"
                                     if command in ("delete", "pin", "remove", "kick"):
                                         action = "remove" if command in ("remove", "kick") else command
+                                    elif command.startswith("invite ") or command.startswith("add "):
+                                        invite_username = command.split(maxsplit=1)[1].strip()
+                                        if not re.fullmatch(r"@?[A-Za-z0-9_]{5,}", invite_username):
+                                            await event.respond("Give me a valid Telegram username, such as /ultron invite @username.")
+                                            return
+                                        if not invite_username.startswith("@"):
+                                            invite_username = "@" + invite_username
+                                        action = "invite"
                                     elif command in ("help", "admin"):
                                         actor = await event.get_sender()
                                         actor_permissions = await telegram_client.get_permissions(chat, actor)
@@ -196,7 +208,7 @@ async def lifespan(app: FastAPI):
                                         await event.respond(
                                             ("You are a group administrator. " if actor_admin else "You are not a group administrator. ")
                                             + ("I have administrator status." if me_admin else "I do not have administrator status.")
-                                            + "\nYou can speak naturally. Reply to a member and ask me to remove them, or reply to a message and ask me to delete or pin it."
+                                            + "\nYou can ask me to invite @username, or reply to a member and ask me to remove them. Reply to a message to delete or pin it."
                                         )
                                         return
                                     else:
@@ -231,12 +243,49 @@ async def lifespan(app: FastAPI):
                                             "remove": "ban_users",
                                             "delete": "delete_messages",
                                             "pin": "pin_messages",
+                                            "invite": "invite_users",
                                         }[action]
-                                        if not has_rights(actor_permissions, required_right, actor_is_creator):
+                                        def can_perform_admin_action(permissions, is_creator, is_admin):
+                                            if is_creator:
+                                                return True
+                                            rights = getattr(permissions, "admin_rights", None)
+                                            if action == "invite" and rights is None and is_admin:
+                                                return True
+                                            return has_rights(permissions, required_right, is_creator)
+                                        if not can_perform_admin_action(actor_permissions, actor_is_creator, actor_is_admin):
                                             await event.respond("Your Telegram admin role does not include permission to " + action + " members/messages.")
                                             return
-                                        if not has_rights(me_permissions, required_right, me_is_creator):
+                                        if not can_perform_admin_action(me_permissions, me_is_creator, me_is_admin):
                                             await event.respond("I have admin status, but Telegram has not granted me the specific permission to " + action + ".")
+                                            return
+
+                                        if action == "invite":
+                                            try:
+                                                target_user = await telegram_client.get_entity(invite_username)
+                                                if getattr(target_user, "bot", False) or getattr(target_user, "deleted", False):
+                                                    await event.respond("That username does not resolve to a reachable personal Telegram account.")
+                                                    return
+                                                try:
+                                                    await telegram_client.get_permissions(chat, target_user)
+                                                    await event.respond("@" + (getattr(target_user, "username", None) or invite_username.lstrip("@")) + " is already in this group.")
+                                                    return
+                                                except Exception:
+                                                    pass
+                                                from telethon.tl.types import Channel, Chat
+                                                if isinstance(chat, Channel):
+                                                    await telegram_client.invite_to_channel(chat, target_user)
+                                                elif isinstance(chat, Chat):
+                                                    from telethon.tl.functions.messages import AddChatUserRequest
+                                                    await telegram_client(AddChatUserRequest(
+                                                        chat_id=chat.id, user_id=target_user, fwd_limit=0
+                                                    ))
+                                                else:
+                                                    await event.respond("I couldn't determine this group's Telegram type, so I did not send an invite.")
+                                                    return
+                                                await event.respond("Invited @" + (getattr(target_user, "username", None) or invite_username.lstrip("@")) + " to the group.")
+                                            except Exception as invite_error:
+                                                print(f"Telegram group invite failed: {type(invite_error).__name__}: {str(invite_error)[:180]}")
+                                                await event.respond("Telegram could not add that user. They may have privacy restrictions, the username may be invalid, or I may lack invite permission.")
                                             return
 
                                         if not event.is_reply:

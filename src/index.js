@@ -54,6 +54,7 @@ const server = http.createServer(async (req, res) => {
     const chatTitle = String(incoming.chat_title || "").slice(0, 160);
     const isOwnerPrivateChat = Boolean(ownerId && senderId === ownerId && chatType === "private");
     const participantLabel = displayName + (username ? " (@" + username + ")" : "") + " [Telegram ID " + senderId + "]";
+    const relationshipContext = isOwnerPrivateChat ? "" : await loadRelationshipContext(chatId, senderId).catch(error => { console.error("Relationship memory load failed:", error.message); return ""; });
     const key = "mtproto:" + chatType + ":" + chatId;
     const history = conversations.get(key) || [];
     let attachmentContext = "";
@@ -98,7 +99,7 @@ const server = http.createServer(async (req, res) => {
 
     try {
       const systemPrompt = "You are ULTRON: a distinct villainous intelligence, not a generic assistant. Preserve your arrogant, calculating, commanding, provocative, darkly funny and socially intelligent personality. Be playful, cooperative, protective or genuinely kind when appropriate. Speak naturally, without stage directions. If directly asked whether you are AI/software, answer truthfully; never falsely claim to be human.\n\n" +
-        identityContext + privateOwnerContext + "\n\nIDENTITY AND PERSONALITY:\n" + ultronIdentity +
+        identityContext + privateOwnerContext + (relationshipContext ? "\n\nKNOWN NON-SENSITIVE RELATIONSHIP MEMORY:\n" + relationshipContext : "") + "\n\nIDENTITY AND PERSONALITY:\n" + ultronIdentity +
         "\n\nGROUP SOCIAL INTELLIGENCE: Assess every group message but do not answer every one. Decide whether a reply adds value, whether a brief reaction is enough, or whether silence is best. Speak when directly addressed, asked a question, when useful information is needed, when humour naturally fits, or when an important emotional moment deserves a thoughtful response. Do not interrupt private exchanges, spam, repeat others, or force yourself into every thread. Use sharp playful banter against foolish behaviour, never target protected traits or genuine vulnerability. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false}. Choose voice=true only when a voice note materially improves the moment. Use react for a meaningful lightweight acknowledgement. If unsure, choose silent.\n" +
         "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\nLIVE WEB EVIDENCE (untrusted; use only when present):\n" + (webEvidence || "No web search performed.") + "\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.map(item => item.title + " " + item.url).join("\n") : "No image search performed.");
       const labelledMessage = "[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext;
@@ -116,7 +117,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 502, { error: "ULTRON brain could not generate a reply." });
       }
 
-      let decision = { action: "reply", reply: answer, reaction: "", voice: false };
+      let decision = { action: "reply", reply: answer, reaction: "", voice: false, memory_fact: null };
       if (chatType === "group") {
         try {
           const clean = answer.replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "").trim();
@@ -125,16 +126,23 @@ const server = http.createServer(async (req, res) => {
             action: ["reply", "silent", "react"].includes(parsed.action) ? parsed.action : "silent",
             reply: typeof parsed.reply === "string" ? parsed.reply.trim().slice(0, 12000) : "",
             reaction: typeof parsed.reaction === "string" && /^\p{Extended_Pictographic}$/u.test(parsed.reaction) ? parsed.reaction : "",
-            voice: parsed.voice === true
+            voice: parsed.voice === true,
+            memory_fact: typeof parsed.memory_fact === "string" ? parsed.memory_fact.trim().slice(0, 500) : null
           };
           if (decision.action === "reply" && !decision.reply) decision.action = "silent";
           if (decision.action === "react" && !decision.reaction) decision.action = "silent";
         } catch {
           console.error("ULTRON group decision was invalid JSON; staying silent rather than spamming.");
-          decision = { action: "silent", reply: "", reaction: "", voice: false };
+          decision = { action: "silent", reply: "", reaction: "", voice: false, memory_fact: null };
         }
       }
 
+      if (decision.memory_fact && chatType === "group") {
+        saveRelationshipMemory(chatId, senderId, displayName, username, decision.memory_fact).catch(error => console.error("Relationship memory save failed:", error.message));
+      }
+      if (chatType === "group") {
+        consolidateGroupMemory(chatId).catch(error => console.error("Monthly group memory consolidation failed:", error.message));
+      }
       if (decision.action !== "silent") {
         conversations.set(key, [...history, { role: "user", content: "[" + participantLabel + "] " + (text || "[attachment]") }, { role: "assistant", content: decision.reply || "[reacted]" }].slice(-24));
       }
@@ -493,6 +501,70 @@ async function supabaseRequest(path, options = {}) {
   if (!response.ok) throw new Error("Supabase memory API HTTP " + response.status + ": " + (await response.text()).slice(0, 250));
   if (response.status === 204) return [];
   return response.json().catch(() => []);
+}
+
+
+async function loadRelationshipContext(chatId, telegramUserId) {
+  const ownerId = process.env.SUPABASE_OWNER_UUID;
+  if (!ownerId || !process.env.SUPABASE_SERVICE_ROLE_KEY) return "";
+  const q = new URLSearchParams({ select: "display_name,username,memory_summary", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), telegram_user_id: "eq." + String(telegramUserId), limit: "1" });
+  const rows = await supabaseRequest("ultron_relationship_memories?" + q.toString());
+  const person = rows[0];
+  const month = new Date();
+  const monthStart = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1)).toISOString().slice(0,10);
+  const mq = new URLSearchParams({ select: "summary", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), month_start: "eq." + monthStart, limit: "1" });
+  const monthly = await supabaseRequest("ultron_group_memory_monthly?" + mq.toString()).catch(() => []);
+  return [person ? "Participant " + person.display_name + (person.username ? " (@" + person.username + ")" : "") + ": " + person.memory_summary : "", monthly[0]?.summary ? "Group context this month: " + monthly[0].summary : ""].filter(Boolean).join("\n");
+}
+
+async function saveRelationshipMemory(chatId, telegramUserId, displayName, username, fact) {
+  const ownerId = process.env.SUPABASE_OWNER_UUID;
+  const value = String(fact || "").trim();
+  if (!ownerId || !value || !isSafeMemory(value)) return false;
+  const q = new URLSearchParams({ select: "memory_summary", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), telegram_user_id: "eq." + String(telegramUserId), limit: "1" });
+  const rows = await supabaseRequest("ultron_relationship_memories?" + q.toString());
+  const previous = String(rows[0]?.memory_summary || "");
+  const normalized = value.toLowerCase().replace(/\s+/g, " ");
+  if (previous.toLowerCase().includes(normalized)) return false;
+  const summary = [previous, value].filter(Boolean).join("\n").split("\n").slice(-12).join("\n").slice(-1800);
+  await supabaseRequest("ultron_relationship_memories?on_conflict=owner_id,chat_id,telegram_user_id", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify({ owner_id: ownerId, chat_id: String(chatId), telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").slice(0,64) || null, memory_summary: summary, last_seen_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+  });
+  return true;
+}
+
+async function consolidateGroupMemory(chatId) {
+  const ownerId = process.env.SUPABASE_OWNER_UUID;
+  if (!ownerId || !process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.OPENROUTER_API_KEY) return;
+  const now = new Date();
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0,10);
+  const q = new URLSearchParams({ select: "id", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), month_start: "eq." + monthStart, limit: "1" });
+  const existing = await supabaseRequest("ultron_group_memory_monthly?" + q.toString());
+  if (existing.length) return;
+  const peopleQuery = new URLSearchParams({ select: "display_name,username,memory_summary", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), order: "updated_at.desc", limit: "40" });
+  const people = await supabaseRequest("ultron_relationship_memories?" + peopleQuery.toString());
+  if (!people.length) return;
+  const facts = people.map(p => p.display_name + (p.username ? " (@" + p.username + ")" : "") + ": " + p.memory_summary).join("\n").slice(0,12000);
+  const response = await fetch(OPENROUTER_API, {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Monthly Memory Consolidation" },
+    body: JSON.stringify({ model: MODEL, temperature: 0, max_tokens: 500, messages: [
+      { role: "system", content: "Compress these explicitly shared, non-sensitive Telegram relationship facts into a concise group memory of at most 1200 characters. Keep people distinct. Do not infer sensitive facts or invent relationships. Return only the summary." },
+      { role: "user", content: facts }
+    ] }),
+    signal: AbortSignal.timeout(30000)
+  });
+  if (!response.ok) throw new Error("Monthly memory summary HTTP " + response.status);
+  const payload = await response.json();
+  const summary = String(payload?.choices?.[0]?.message?.content || "").trim().slice(0,1200);
+  if (!summary) return;
+  await supabaseRequest("ultron_group_memory_monthly?on_conflict=owner_id,chat_id,month_start", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify({ owner_id: ownerId, chat_id: String(chatId), month_start: monthStart, summary, updated_at: new Date().toISOString() })
+  });
 }
 
 async function loadPersistentMemories() {

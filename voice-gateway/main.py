@@ -82,22 +82,53 @@ async def lifespan(app: FastAPI):
                             chat_title = getattr(chat, "title", None) or ""
 
                             message_text = (event.raw_text or "").strip()
-                            if not message_text or message_text.startswith("/"):
+                            if message_text.startswith("/"):
                                 return
+
+                            attachment = None
+                            try:
+                                media = getattr(event.message, "media", None)
+                                if media:
+                                    file_info = getattr(event, "file", None)
+                                    mime_type = getattr(file_info, "mime_type", None) or "application/octet-stream"
+                                    file_name = getattr(file_info, "name", None) or "telegram-attachment"
+                                    file_size = getattr(file_info, "size", None)
+                                    if file_size and file_size > 8 * 1024 * 1024:
+                                        attachment = {"error": "Attachment exceeds the 8 MB analysis limit.", "name": file_name, "mime_type": mime_type}
+                                    else:
+                                        raw_file = await event.download_media(bytes)
+                                        if raw_file and len(raw_file) <= 8 * 1024 * 1024:
+                                            import base64
+                                            attachment = {"name": file_name, "mime_type": mime_type, "size": len(raw_file), "data_base64": base64.b64encode(raw_file).decode("ascii")}
+                                        elif raw_file:
+                                            attachment = {"error": "Attachment exceeds the 8 MB analysis limit.", "name": file_name, "mime_type": mime_type}
+                            except Exception as media_error:
+                                print(f"Attachment download failed: {type(media_error).__name__}: {str(media_error)[:160]}")
+                                attachment = {"error": "Telegram could not download this attachment."}
+
+                            if not message_text and not attachment:
+                                return
+
+                            is_admin = False
+                            try:
+                                me = await telegram_client.get_me()
+                                permissions = await telegram_client.get_permissions(chat, me)
+                                is_admin = bool(getattr(permissions, "is_admin", False) or getattr(permissions, "is_creator", False))
+                            except Exception:
+                                pass
 
                             request_data = {
                                 "sender_id": sender_id,
                                 "chat_id": chat_id,
                                 "chat_type": chat_type,
                                 "chat_title": chat_title,
-                                "sender": {
-                                    "display_name": display_name,
-                                    "username": username,
-                                },
-                                "text": message_text,
+                                "sender": {"display_name": display_name, "username": username},
+                                "group_admin": is_admin,
+                                "text": message_text or "Please inspect the attached file or media.",
+                                "attachment": attachment,
                             }
 
-                            async with httpx.AsyncClient(timeout=100.0) as client:
+                            async with httpx.AsyncClient(timeout=150.0) as client:
                                 response = await client.post(
                                     brain_url,
                                     headers={"x-ultron-gateway-secret": gateway_secret},
@@ -106,6 +137,14 @@ async def lifespan(app: FastAPI):
                                 response.raise_for_status()
                                 payload = response.json()
 
+                            if payload.get("action") == "silent":
+                                return
+                            reaction = payload.get("reaction")
+                            if reaction:
+                                try:
+                                    await telegram_client.send_reaction(event.chat_id, event.id, reaction)
+                                except Exception as reaction_error:
+                                    print(f"Telegram reaction failed: {type(reaction_error).__name__}: {str(reaction_error)[:120]}")
                             reply = payload.get("reply")
                             if reply:
                                 for start in range(0, len(reply), 4000):

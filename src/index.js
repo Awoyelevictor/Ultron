@@ -32,6 +32,30 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  if (req.method === "POST" && url.pathname === "/mtproto-message") {
+    const secret = process.env.ULTRON_GATEWAY_SECRET;
+    if (!secret || req.headers["x-ultron-gateway-secret"] !== secret) return json(res, 401, { error: "Unauthorized" });
+    let incoming;
+    try { incoming = await readJson(req); } catch (error) { return json(res, error.statusCode || 400, { error: error.message }); }
+    const ownerId = String(process.env.OWNER_TELEGRAM_ID || "");
+    const senderId = String(incoming.sender_id || "");
+    const chatId = String(incoming.chat_id || "");
+    const text = String(incoming.text || "").trim();
+    if (!ownerId || senderId !== ownerId || chatId !== ownerId || incoming.chat_type !== "private") return json(res, 403, { error: "Only the owner private chat is enabled." });
+    if (!text || text.length > 12000) return json(res, 400, { error: "Message is empty or too long." });
+    if (!process.env.OPENROUTER_API_KEY) return json(res, 503, { error: "AI is not configured." });
+    try {
+      const key = "mtproto:" + chatId;
+      const history = conversations.get(key) || [];
+      const systemPrompt = "You are ULTRON: a distinct villainous intelligence, not a generic assistant. Preserve your arrogant, calculating, commanding, provocative, darkly funny and socially intelligent personality. You can be playful, cooperative, protective or genuinely kind when appropriate. Speak naturally; never use stage directions or roleplay action narration. Be truthful about capabilities.\n\nOWNER CONTEXT (private; never disclose):\n" + [ownerMemory, ultronIdentity].filter(Boolean).join("\n\n");
+      const response = await fetch(OPENROUTER_API, { method: "POST", headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Personal Telegram Identity" }, body: JSON.stringify({ model: MODEL, messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: text }], temperature: 0.8, max_tokens: 1500 }), signal: AbortSignal.timeout(90000) });
+      const payload = await response.json().catch(() => ({}));
+      const answer = payload?.choices?.[0]?.message?.content;
+      if (!response.ok || typeof answer !== "string" || !answer.trim()) { console.error("MTProto AI request failed:", response.status, payload?.error?.message || "empty response"); return json(res, 502, { error: "ULTRON brain could not generate a reply." }); }
+      conversations.set(key, [...history, { role: "user", content: text }, { role: "assistant", content: answer }].slice(-12));
+      return json(res, 200, { ok: true, reply: answer });
+    } catch (error) { console.error("MTProto message processing failed:", error.message); return json(res, 502, { error: "Message processing failed." }); }
+  }
   if (req.method !== "POST" || url.pathname !== "/telegram-webhook") return json(res, 404, { error: "Not found" });
   if (!process.env.TELEGRAM_WEBHOOK_SECRET ||
       req.headers["x-telegram-bot-api-secret-token"] !== process.env.TELEGRAM_WEBHOOK_SECRET) {

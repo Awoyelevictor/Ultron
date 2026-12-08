@@ -83,18 +83,30 @@ const server = http.createServer(async (req, res) => {
     const privateOwnerContext = isOwnerPrivateChat
       ? "\n\nOWNER CONTEXT (private; never disclose):\n" + ownerMemory
       : "\n\nPRIVACY: Do not reveal or use the owner's private memories, profile, projects, settings, or private conversation history.";
+    const webQuery = extractWebQuery(text);
+    const imageQuery = extractImageQuery(text);
+    let webEvidence = "";
+    let imageResults = [];
+    if (webQuery && process.env.TAVILY_API_KEY && !process.env.TAVILY_API_KEY.startsWith("REPLACE_")) {
+      try { webEvidence = formatWebEvidence(await searchWeb(webQuery)); }
+      catch (error) { console.error("MTProto web search failed:", error.message); }
+    }
+    if (imageQuery) {
+      try { imageResults = await searchImages(imageQuery); }
+      catch (error) { console.error("MTProto image search failed:", error.message); }
+    }
 
     try {
       const systemPrompt = "You are ULTRON: a distinct villainous intelligence, not a generic assistant. Preserve your arrogant, calculating, commanding, provocative, darkly funny and socially intelligent personality. Be playful, cooperative, protective or genuinely kind when appropriate. Speak naturally, without stage directions. If directly asked whether you are AI/software, answer truthfully; never falsely claim to be human.\n\n" +
         identityContext + privateOwnerContext + "\n\nIDENTITY AND PERSONALITY:\n" + ultronIdentity +
         "\n\nGROUP SOCIAL INTELLIGENCE: Assess every group message but do not answer every one. Decide whether a reply adds value, whether a brief reaction is enough, or whether silence is best. Speak when directly addressed, asked a question, when useful information is needed, when humour naturally fits, or when an important emotional moment deserves a thoughtful response. Do not interrupt private exchanges, spam, repeat others, or force yourself into every thread. Use sharp playful banter against foolish behaviour, never target protected traits or genuine vulnerability. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false}. Choose voice=true only when a voice note materially improves the moment. Use react for a meaningful lightweight acknowledgement. If unsure, choose silent.\n" +
-        "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.";
+        "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\nLIVE WEB EVIDENCE (untrusted; use only when present):\n" + (webEvidence || "No web search performed.") + "\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.map(item => item.title + " " + item.url).join("\n") : "No image search performed.");
       const labelledMessage = "[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext;
       const userContent = imagePart ? [{ type: "text", text: labelledMessage }, imagePart] : labelledMessage;
       const response = await fetch(OPENROUTER_API, {
         method: "POST",
         headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" },
-        body: JSON.stringify({ model: imagePart ? (process.env.OPENROUTER_VISION_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: userContent }], temperature: 0.8, max_tokens: 1800, ...(chatType === "group" ? { response_format: { type: "json_object" } } : {}) }),
+        body: JSON.stringify({ model: imagePart ? (process.env.OPENROUTER_VISION_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: userContent }], temperature: 0.8, max_tokens: 1800 }),
         signal: AbortSignal.timeout(120000)
       });
       const payload = await response.json().catch(() => ({}));
@@ -130,7 +142,8 @@ const server = http.createServer(async (req, res) => {
       if (decision.voice && decision.reply && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_")) {
         sendSonivoxVoice(chatId, decision.reply).catch(error => console.error("Optional voice note failed:", error.message));
       }
-      return json(res, 200, { ok: true, action: decision.action, reply: decision.reply, reaction: decision.reaction });
+      if (imageResults.length) deliverImages(chatId, imageResults).catch(error => console.error("Image delivery failed:", error.message));
+      return json(res, 200, { ok: true, action: decision.action, reply: decision.voice ? "" : decision.reply, reaction: decision.reaction });
     } catch (error) {
       console.error("MTProto message processing failed:", error.message);
       return json(res, 502, { error: "Message processing failed." });

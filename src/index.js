@@ -112,7 +112,7 @@ const server = http.createServer(async (req, res) => {
           attachmentContext += "\nIMAGE ANALYSIS FAILED: " + String(error.message || "Vision service unavailable.").slice(0, 220);
         }
       } else {
-        attachmentContext += "\nIMAGE RECEIVED, but visual analysis is not configured. Add GEMINI_API_KEY for the free-tier Gemini vision fallback; do not pretend to have inspected the image.";
+        attachmentContext += "\nIMAGE RECEIVED: inspect the attached image directly using the multimodal Qwen model. Describe only visible evidence and do not invent details.";
       }
     }
 

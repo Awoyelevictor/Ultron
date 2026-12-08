@@ -466,7 +466,8 @@ async function runProactiveCheckins() {
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`ULTRON listening on port ${PORT}`);
-  setTimeout(() => runProactiveCheckins().catch(error => console.error("Proactive check-in scheduler failed:", error.message)), 30000);\n  setInterval(() => runProactiveCheckins().catch(error => console.error("Proactive check-in scheduler failed:", error.message)), 15 * 60 * 1000).unref?.();
+  setTimeout(() => runProactiveCheckins().catch(error => console.error("Proactive check-in scheduler failed:", error.message)), 30000);
+  setInterval(() => runProactiveCheckins().catch(error => console.error("Proactive check-in scheduler failed:", error.message)), 15 * 60 * 1000).unref?.();
   registerTelegramWebhook().catch(error => console.error("Telegram webhook registration failed:", error.message));
 });
 

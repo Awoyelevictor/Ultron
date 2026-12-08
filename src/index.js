@@ -36,7 +36,7 @@ const server = http.createServer(async (req, res) => {
     const secret = process.env.ULTRON_GATEWAY_SECRET;
     if (!secret || req.headers["x-ultron-gateway-secret"] !== secret) return json(res, 401, { error: "Unauthorized" });
     let incoming;
-    try { incoming = await readJson(req); } catch (error) { return json(res, error.statusCode || 400, { error: error.message }); }
+    try { incoming = await readJson(req, 14 * 1024 * 1024); } catch (error) { return json(res, error.statusCode || 400, { error: error.message }); }
 
     const ownerId = String(process.env.OWNER_TELEGRAM_ID || "");
     const senderId = String(incoming.sender_id || "");
@@ -526,6 +526,62 @@ async function classifyResearchIntent(userText, history) {
 }
 
 
+async function extractTelegramAttachment(bytes, filename, mimeType) {
+  const safeName = String(filename || "attachment").replace(/[\\/\0-\x1f]/g, "_").slice(0, 180);
+  const ext = safeName.toLowerCase().split(".").pop();
+  const mime = String(mimeType || "application/octet-stream").toLowerCase();
+  if (mime.startsWith("image/") || ["png","jpg","jpeg","webp","gif","bmp"].includes(ext)) {
+    const formats = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", webp:"image/webp", gif:"image/gif" };
+    const resolved = mime.startsWith("image/") ? mime : formats[ext];
+    if (!["image/jpeg","image/png","image/webp","image/gif"].includes(resolved)) throw new Error("Unsupported image format.");
+    return { kind: "image", name: safeName, mime: resolved };
+  }
+  if (["txt","md","csv","json","js","jsx","ts","tsx","py","java","c","cpp","h","css","html","xml","yaml","yml","log","sql","sh","dart","go","rs"].includes(ext) || mime.startsWith("text/") || mime === "application/json") {
+    return { kind: "text", name: safeName, mime, text: bytes.toString("utf8").replace(/\u0000/g, "").slice(0, 45000) };
+  }
+  if (ext === "pdf" || mime === "application/pdf") {
+    const pdf = (await import("pdf-parse")).default;
+    const result = await pdf(bytes);
+    return { kind: "text", name: safeName, mime: "application/pdf", text: result.text || "[No extractable text found. Scanned PDF OCR is not configured.]" };
+  }
+  if (ext === "docx" || mime.includes("wordprocessingml")) {
+    const mammoth = (await import("mammoth")).default;
+    const result = await mammoth.extractRawText({ buffer: bytes });
+    return { kind: "text", name: safeName, mime, text: result.value || "[No readable text found.]" };
+  }
+  if (["xlsx","xls"].includes(ext) || mime.includes("spreadsheet")) {
+    const XLSX = await import("xlsx");
+    const workbook = XLSX.read(bytes, { type: "buffer", cellText: true });
+    const text = workbook.SheetNames.map(name => "SHEET: " + name + "\n" + XLSX.utils.sheet_to_csv(workbook.Sheets[name])).join("\n\n");
+    return { kind: "text", name: safeName, mime, text };
+  }
+  if (ext === "pptx" || mime.includes("presentationml")) {
+    const AdmZip = (await import("adm-zip")).default;
+    const { XMLParser } = await import("fast-xml-parser");
+    const zip = new AdmZip(bytes);
+    const parser = new XMLParser({ ignoreAttributes: true });
+    const slides = zip.getEntries().filter(entry => /^ppt\/slides\/slide\d+\.xml$/.test(entry.entryName)).sort((a,b) => a.entryName.localeCompare(b.entryName, undefined, { numeric: true }));
+    const text = slides.map((entry,index) => {
+      const parsed = parser.parse(entry.getData().toString("utf8"));
+      const chunks = [];
+      const walk = value => {
+        if (!value || typeof value !== "object") return;
+        for (const [key,item] of Object.entries(value)) {
+          if (key === "a:t") chunks.push(...(Array.isArray(item) ? item : [item]).map(String));
+          else if (typeof item === "object") walk(item);
+        }
+      };
+      walk(parsed);
+      return "SLIDE " + (index + 1) + "\n" + chunks.join(" ");
+    }).join("\n\n");
+    return { kind: "text", name: safeName, mime, text: text || "[No extractable slide text found.]" };
+  }
+  if (["mp3","m4a","ogg","oga","wav","opus","mp4","mov","mkv","webm"].includes(ext) || mime.startsWith("audio/") || mime.startsWith("video/")) {
+    return { kind: "text", name: safeName, mime, text: "[Audio/video received. Automatic transcription is not configured yet.]" };
+  }
+  throw new Error("This file format is not supported yet.");
+}
+
 function detectFileRequest(text) {
   if (!/\b(create|make|generate|prepare|build|export|put together|write)\b/i.test(text)) return null;
   if (!/\b(document|docx|word|report|proposal|letter|resume|cv|spreadsheet|excel|xlsx|workbook|powerpoint|pptx|slides|presentation|pdf|csv|markdown|\.txt|\.md)\b/i.test(text)) return null;
@@ -822,12 +878,12 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let raw = "";
     req.on("data", chunk => {
       raw += chunk;
-      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) {
+      if (Buffer.byteLength(raw) > maxBytes) {
         const error = new Error("Request body too large");
         error.statusCode = 413;
         reject(error);

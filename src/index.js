@@ -587,7 +587,8 @@ function isSafeMemory(content) {
   const value = String(content || "").trim();
   if (!value || value.length > 1200) return false;
   if (/\b(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|secret|private key|recovery phrase|seed phrase|otp|one[- ]time password)\b/i.test(value)) return false;
-  if (/\b(diagnosed with|medical condition|medication|religion|religious belief|sexual orientation|political affiliation|bank account|card number)\b/i.test(value)) return false;
+  if (/\b(diagnosed with|medical condition|medication|religion|religious belief|sexual orientation|political affiliation|bank account|card number|home address|street address|lives at|located at)\b/i.test(value)) return false;
+  if (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(value) || /\+?\d[\d\s().-]{7,}\d/.test(value)) return false;
   return true;
 }
 

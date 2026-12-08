@@ -1,4 +1,6 @@
 import os
+import re
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -6,6 +8,8 @@ from telethon import TelegramClient, events
 import httpx
 from telethon.sessions import StringSession
 from pytgcalls import PyTgCalls
+
+pending_outbound_messages = {}
 
 state = {
     "telegram_session": "not_configured",
@@ -82,6 +86,74 @@ async def lifespan(app: FastAPI):
                             chat_title = getattr(chat, "title", None) or ""
 
                             message_text = (event.raw_text or "").strip()
+
+                            # Owner-only outbound messaging through ULTRON's dedicated Telegram identity.
+                            if event.is_private and sender_id == owner_id and message_text:
+                                pending_key = (chat_id, sender_id)
+                                pending = pending_outbound_messages.get(pending_key)
+                                normalized_private = " ".join(message_text.lower().split())
+                                if pending and normalized_private in ("confirm send", "confirm", "send it"):
+                                    try:
+                                        await telegram_client.send_message(pending["user_id"], pending["message"])
+                                        pending_outbound_messages.pop(pending_key, None)
+                                        await event.respond("Message sent to " + pending["label"] + ".")
+                                    except Exception as send_error:
+                                        pending_outbound_messages.pop(pending_key, None)
+                                        print(f"Outbound Telegram send failed: {type(send_error).__name__}: {str(send_error)[:180]}")
+                                        await event.respond("Telegram could not deliver that message. The recipient may have privacy restrictions or may not be reachable.")
+                                    return
+                                if pending and normalized_private in ("cancel", "cancel send", "cancel message"):
+                                    pending_outbound_messages.pop(pending_key, None)
+                                    await event.respond("Pending message cancelled.")
+                                    return
+                                match = re.search(
+                                    r"(?:message|text|send\\s+(?:a\\s+)?message\\s+to)\\s+(\\+?\\d[\\d\\s().-]{7,}\\d)\\s+(?:and\\s+say|saying|say|:)\\s+(.+)$",
+                                    message_text, re.IGNORECASE
+                                )
+                                if match:
+                                    phone = re.sub(r"[^+\\d]", "", match.group(1))
+                                    body = match.group(2).strip()
+                                    if not phone.startswith("+") or len(re.sub(r"\\D", "", phone)) < 10 or len(body) < 1:
+                                        await event.respond("Use an international phone number and include the exact message you want sent.")
+                                        return
+                                    try:
+                                        recipient = None
+                                        try:
+                                            recipient = await telegram_client.get_entity(phone)
+                                        except Exception:
+                                            from telethon.tl.types import InputPhoneContact
+                                            client_id = int.from_bytes(os.urandom(8), "big") & ((1 << 63) - 1)
+                                            imported = await telegram_client.import_contacts([
+                                                InputPhoneContact(client_id=client_id, phone=phone, first_name="Telegram contact", last_name="")
+                                            ])
+                                            if imported.users:
+                                                recipient = imported.users[0]
+                                        if not recipient:
+                                            await event.respond("I couldn't resolve that number to a Telegram account. Save the number in my Telegram contacts first, then try again.")
+                                            return
+                                        if getattr(recipient, "bot", False) or getattr(recipient, "deleted", False):
+                                            await event.respond("That contact is not a reachable personal Telegram account.")
+                                            return
+                                        me = await telegram_client.get_me()
+                                        if int(recipient.id) == int(me.id):
+                                            await event.respond("Messaging myself? Even I have standards.")
+                                            return
+                                        first = getattr(recipient, "first_name", "") or ""
+                                        last = getattr(recipient, "last_name", "") or ""
+                                        label = (" ".join(part for part in (first, last) if part).strip()
+                                                 or ("@" + recipient.username if getattr(recipient, "username", None) else str(recipient.id)))
+                                        pending_outbound_messages[pending_key] = {
+                                            "user_id": int(recipient.id), "message": body[:4000],
+                                            "label": label, "created_at": time.time()
+                                        }
+                                        await event.respond(
+                                            "I found " + label + ".\\n\\nMessage to send:\\n" + body[:3500]
+                                            + "\\n\\nReply CONFIRM SEND to deliver it, or CANCEL to discard."
+                                        )
+                                    except Exception as lookup_error:
+                                        print(f"Telegram contact lookup failed: {type(lookup_error).__name__}: {str(lookup_error)[:180]}")
+                                        await event.respond("I couldn't resolve that phone number. Check the country code and whether the number is registered on Telegram.")
+                                    return
 
                             # Natural-language group administration. The requester and
                             # ULTRON's Telegram account are checked against live Telegram

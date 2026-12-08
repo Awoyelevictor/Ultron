@@ -104,12 +104,12 @@ const server = http.createServer(async (req, res) => {
       if (process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith("REPLACE_")) {
         try {
           const dataUrl = imagePart.image_url.url;
-          attachmentContext += "\\nIMAGE VISUAL ANALYSIS (Gemini 2.5 Flash-Lite):\\n" + await analyzeImageWithGemini(dataUrl);
+          attachmentContext += "\nIMAGE VISUAL ANALYSIS (Gemini 2.5 Flash-Lite):\n" + await analyzeImageWithGemini(dataUrl);
         } catch (error) {
-          attachmentContext += "\\nIMAGE ANALYSIS FAILED: " + String(error.message || "Vision service unavailable.").slice(0, 220);
+          attachmentContext += "\nIMAGE ANALYSIS FAILED: " + String(error.message || "Vision service unavailable.").slice(0, 220);
         }
       } else {
-        attachmentContext += "\\nIMAGE RECEIVED, but visual analysis is not configured. Add GEMINI_API_KEY for the free-tier Gemini vision fallback; do not pretend to have inspected the image.";
+        attachmentContext += "\nIMAGE RECEIVED, but visual analysis is not configured. Add GEMINI_API_KEY for the free-tier Gemini vision fallback; do not pretend to have inspected the image.";
       }
       imagePart = null;
     }
@@ -695,7 +695,7 @@ async function classifyResearchIntent(userText, history) {
 async function analyzeImageWithGemini(dataUrl) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey.startsWith("REPLACE_")) throw new Error("GEMINI_API_KEY is not configured");
-  const match = String(dataUrl).match(/^data:(image\\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+  const match = String(dataUrl).match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
   if (!match) throw new Error("Image data or format is invalid");
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=" + encodeURIComponent(apiKey), {
     method: "POST",
@@ -710,7 +710,7 @@ async function analyzeImageWithGemini(dataUrl) {
     signal: AbortSignal.timeout(60000)
   });
   const payload = await response.json().catch(() => ({}));
-  const answer = payload?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("\\n").trim();
+  const answer = payload?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("\n").trim();
   if (!response.ok || !answer) throw new Error(payload?.error?.message || "Gemini vision returned no analysis (HTTP " + response.status + ")");
   return answer.slice(0, 5000);
 }

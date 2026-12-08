@@ -82,39 +82,115 @@ async def lifespan(app: FastAPI):
                             chat_title = getattr(chat, "title", None) or ""
 
                             message_text = (event.raw_text or "").strip()
-                            if event.is_group and message_text.lower().startswith("/ultron"):
-                                try:
-                                    actor = await event.get_sender()
-                                    actor_permissions = await telegram_client.get_permissions(chat, actor)
-                                    me = await telegram_client.get_me()
-                                    me_permissions = await telegram_client.get_permissions(chat, me)
-                                    actor_is_admin = bool(getattr(actor_permissions, "is_admin", False) or getattr(actor_permissions, "is_creator", False))
-                                    me_is_admin = bool(getattr(me_permissions, "is_admin", False) or getattr(me_permissions, "is_creator", False))
-                                    command = message_text.split(maxsplit=1)[1].strip().lower() if len(message_text.split(maxsplit=1)) > 1 else "help"
-                                    if command in ("help", "admin"):
-                                        status_text = "I have administrator permissions." if me_is_admin else "I do not have administrator permissions in this group."
-                                        await event.respond(status_text + "\nCommands: reply to a message with /ultron delete or /ultron pin. Only group admins can request these actions.")
-                                    elif command in ("delete", "pin"):
-                                        if not actor_is_admin:
-                                            await event.respond("That command is reserved for this group's administrators.")
-                                        elif not me_is_admin:
-                                            await event.respond("Grant me the required administrator permissions first.")
-                                        elif not event.is_reply:
-                                            await event.respond("Reply to the message you want me to " + command + ".")
-                                        else:
-                                            target = await event.get_reply_message()
-                                            if command == "delete":
-                                                await telegram_client.delete_messages(chat, [target.id])
-                                                await event.respond("Message removed.")
-                                            else:
-                                                await telegram_client.pin_message(chat, target, notify=False)
-                                                await event.respond("Message pinned.")
+
+                            # Natural-language group administration. The requester and
+                            # ULTRON's Telegram account are checked against live Telegram
+                            # permissions; message text alone never grants authority.
+                            if event.is_group and message_text:
+                                normalized = " ".join(message_text.lower().split())
+                                action = None
+                                if any(term in normalized for term in (
+                                    "remove this person", "remove this user", "kick this person",
+                                    "kick this user", "remove him", "remove her", "kick him",
+                                    "kick her", "remove this member", "kick this member"
+                                )):
+                                    action = "remove"
+                                elif any(term in normalized for term in (
+                                    "delete that message", "delete this message", "remove that message",
+                                    "remove this message", "delete the message"
+                                )):
+                                    action = "delete"
+                                elif any(term in normalized for term in (
+                                    "pin this message", "pin that message", "pin this announcement",
+                                    "pin the message", "pin this"
+                                )):
+                                    action = "pin"
+
+                                # Keep the existing explicit commands working too.
+                                if normalized.startswith("/ultron"):
+                                    command = normalized.split(maxsplit=1)[1] if len(normalized.split(maxsplit=1)) > 1 else "help"
+                                    if command in ("delete", "pin", "remove", "kick"):
+                                        action = "remove" if command in ("remove", "kick") else command
+                                    elif command in ("help", "admin"):
+                                        actor = await event.get_sender()
+                                        actor_permissions = await telegram_client.get_permissions(chat, actor)
+                                        me = await telegram_client.get_me()
+                                        me_permissions = await telegram_client.get_permissions(chat, me)
+                                        actor_admin = bool(getattr(actor_permissions, "is_admin", False) or getattr(actor_permissions, "is_creator", False))
+                                        me_admin = bool(getattr(me_permissions, "is_admin", False) or getattr(me_permissions, "is_creator", False))
+                                        await event.respond(
+                                            ("You are a group administrator. " if actor_admin else "You are not a group administrator. ")
+                                            + ("I have administrator status." if me_admin else "I do not have administrator status.")
+                                            + "\nYou can speak naturally. Reply to a member and ask me to remove them, or reply to a message and ask me to delete or pin it."
+                                        )
+                                        return
                                     else:
-                                        await event.respond("Unknown admin command. Use /ultron help.")
-                                except Exception as admin_error:
-                                    print(f"Admin command failed: {type(admin_error).__name__}: {str(admin_error)[:180]}")
-                                    await event.respond("I couldn't complete that admin action. Check my permissions and try again.")
-                                return
+                                        await event.respond("That admin action is not supported yet.")
+                                        return
+
+                                if action:
+                                    try:
+                                        actor = await event.get_sender()
+                                        actor_permissions = await telegram_client.get_permissions(chat, actor)
+                                        me = await telegram_client.get_me()
+                                        me_permissions = await telegram_client.get_permissions(chat, me)
+                                        actor_is_creator = bool(getattr(actor_permissions, "is_creator", False))
+                                        me_is_creator = bool(getattr(me_permissions, "is_creator", False))
+                                        actor_is_admin = bool(getattr(actor_permissions, "is_admin", False) or actor_is_creator)
+                                        me_is_admin = bool(getattr(me_permissions, "is_admin", False) or me_is_creator)
+
+                                        if not actor_is_admin:
+                                            await event.respond("Nice try. Telegram does not list you as a group administrator.")
+                                            return
+                                        if not me_is_admin:
+                                            await event.respond("I need administrator status before I can do that.")
+                                            return
+
+                                        def has_rights(permissions, right_name, is_creator):
+                                            if is_creator:
+                                                return True
+                                            rights = getattr(permissions, "admin_rights", None)
+                                            return bool(getattr(rights, right_name, False))
+
+                                        required_right = {
+                                            "remove": "ban_users",
+                                            "delete": "delete_messages",
+                                            "pin": "pin_messages",
+                                        }[action]
+                                        if not has_rights(actor_permissions, required_right, actor_is_creator):
+                                            await event.respond("Your Telegram admin role does not include permission to " + action + " members/messages.")
+                                            return
+                                        if not has_rights(me_permissions, required_right, me_is_creator):
+                                            await event.respond("I have admin status, but Telegram has not granted me the specific permission to " + action + ".")
+                                            return
+
+                                        if not event.is_reply:
+                                            await event.respond("Reply to the member or message you mean, then tell me naturally what to do.")
+                                            return
+
+                                        target_message = await event.get_reply_message()
+                                        if action == "delete":
+                                            await telegram_client.delete_messages(chat, [target_message.id])
+                                            await event.respond("Message deleted.")
+                                        elif action == "pin":
+                                            await telegram_client.pin_message(chat, target_message, notify=False)
+                                            await event.respond("Pinned.")
+                                        elif action == "remove":
+                                            target_user = await target_message.get_sender()
+                                            if not target_user or getattr(target_user, "bot", False):
+                                                await event.respond("I couldn't identify a removable member from that reply.")
+                                                return
+                                            target_permissions = await telegram_client.get_permissions(chat, target_user)
+                                            if getattr(target_permissions, "is_admin", False) or getattr(target_permissions, "is_creator", False):
+                                                await event.respond("That member is also an administrator. I won't remove another admin.")
+                                                return
+                                            # Kick (not permanent ban): ban then immediately unban.
+                                            await telegram_client.kick_participant(chat, target_user)
+                                            await event.respond("Removed from the group. They may be able to rejoin if the group's settings allow it.")
+                                    except Exception as admin_error:
+                                        print(f"Natural-language admin action failed: {type(admin_error).__name__}: {str(admin_error)[:180]}")
+                                        await event.respond("Telegram rejected that action. Check my permissions and the target member, then try again.")
+                                    return
 
                             if message_text.startswith("/"):
                                 return

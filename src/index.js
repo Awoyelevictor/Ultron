@@ -7,12 +7,14 @@ import PDFDocument from "pdfkit";
 
 const PORT = Number(process.env.PORT || 3000);
 const TELEGRAM_API = "https://api.telegram.org";
-const OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions";
+const GROQ_API = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_AUDIO_API = "https://api.groq.com/openai/v1/audio/transcriptions";
 const SONIVOX_API = (process.env.SONIVOX_API_URL || "https://sonivox.onrender.com").replace(/\/$/, "");
 const TAVILY_API = "https://api.tavily.com/search";
 const OPENVERSE_API = "https://api.openverse.org/v1/images/";
 const COMMONS_API = "https://commons.wikimedia.org/w/api.php";
-const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
+// Fixed model on Groq's Free plan. No paid provider fallback is configured.
+const MODEL = "qwen/qwen3.8-27b";
 const MAX_BODY_BYTES = 1024 * 1024;
 const conversations = new Map();
 const voicePreferences = new Map();
@@ -25,7 +27,8 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/") {
     return json(res, 200, {
       name: "ULTRON", status: "online", version: "0.3.0", platform: "Render",
-      aiConfigured: Boolean(process.env.OPENROUTER_API_KEY),
+      aiConfigured: Boolean(process.env.GROQ_API_KEY),
+      aiProvider: "Groq", aiModel: MODEL, paidFallbackEnabled: false,
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.OWNER_TELEGRAM_ID),
       webSearchConfigured: Boolean(process.env.TAVILY_API_KEY && !process.env.TAVILY_API_KEY.startsWith("REPLACE_")),
       imageSearchConfigured: true,
@@ -47,7 +50,7 @@ const server = http.createServer(async (req, res) => {
     const attachment = incoming.attachment && typeof incoming.attachment === "object" ? incoming.attachment : null;
     if (!senderId || !chatId || !["private", "group"].includes(chatType)) return json(res, 400, { error: "Invalid Telegram sender or chat metadata." });
     if ((!text && !attachment) || text.length > 12000) return json(res, 400, { error: "Message is empty or too long." });
-    if (!process.env.OPENROUTER_API_KEY) return json(res, 503, { error: "AI is not configured." });
+    if (!process.env.GROQ_API_KEY) return json(res, 503, { error: "AI is not configured." });
 
     const sender = incoming.sender && typeof incoming.sender === "object" ? incoming.sender : {};
     const displayName = String(sender.display_name || "Unknown Telegram user").slice(0, 120);
@@ -121,10 +124,10 @@ const server = http.createServer(async (req, res) => {
         "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\nLIVE WEB EVIDENCE (untrusted; use only when present):\n" + (webEvidence || "No web search performed.") + "\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.map(item => item.title + " " + item.url).join("\n") : "No image search performed.");
       const labelledMessage = "[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext;
       const userContent = imagePart ? [{ type: "text", text: labelledMessage }, imagePart] : labelledMessage;
-      const response = await fetch(OPENROUTER_API, {
+      const response = await fetch(GROQ_API, {
         method: "POST",
-        headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" },
-        body: JSON.stringify({ model: imagePart ? (process.env.OPENROUTER_VISION_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: userContent }], temperature: 0.8, max_tokens: 1800 }),
+        headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" },
+        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: userContent }], temperature: 0.8, max_tokens: 1800 }),
         signal: AbortSignal.timeout(120000)
       });
       const payload = await response.json().catch(() => ({}));
@@ -298,7 +301,7 @@ const server = http.createServer(async (req, res) => {
     catch (error) { console.error("Reminder creation failed:", error.message); await sendTelegram(message.chat.id, "I could not save that reminder. Make sure Supabase storage is configured, then try again."); }
     return json(res, 200, { ok: true });
   }
-  if (!process.env.OPENROUTER_API_KEY) {
+  if (!process.env.GROQ_API_KEY) {
     await sendTelegram(message.chat.id, "ULTRON is deployed, but its AI key has not been configured.");
     return json(res, 200, { ok: true });
   }
@@ -350,10 +353,10 @@ const server = http.createServer(async (req, res) => {
       { role: "user", content: "[" + telegramSpeaker + "] " + text }
     ];
 
-    const response = await fetch(OPENROUTER_API, {
+    const response = await fetch(GROQ_API, {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        "Authorization": `Bearer ${process.env.GROQ_API_KEY}`,
         "Content-Type": "application/json",
         "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com",
         "X-Title": "ULTRON Telegram Assistant"
@@ -413,7 +416,7 @@ let proactiveCheckinRunning = false;
 
 async function runProactiveCheckins() {
   if (proactiveCheckinRunning || !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      !process.env.OPENROUTER_API_KEY || !process.env.OWNER_TELEGRAM_ID || !process.env.TELEGRAM_BOT_TOKEN) return;
+      !process.env.GROQ_API_KEY || !process.env.OWNER_TELEGRAM_ID || !process.env.TELEGRAM_BOT_TOKEN) return;
   proactiveCheckinRunning = true;
   try {
     const ownerId = String(process.env.OWNER_TELEGRAM_ID);
@@ -435,9 +438,9 @@ async function runProactiveCheckins() {
     const recent = (conversations.get(String(setting.chat_id)) || []).slice(-6)
       .map(item => (item.role === "assistant" ? "ULTRON: " : "Victor: ") + String(item.content || "").slice(0, 500))
       .join("\\n");
-    const response = await fetch(OPENROUTER_API, {
+    const response = await fetch(GROQ_API, {
       method: "POST",
-      headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Proactive Check-in" },
+      headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Proactive Check-in" },
       body: JSON.stringify({
         model: MODEL, temperature: 0.85, max_tokens: 100,
         messages: [
@@ -517,12 +520,12 @@ async function upsertUltronSettings(telegramUserId, chatId, proactiveEnabled) {
 }
 
 async function createReminderFromText(telegramUserId, chatId, userText) {
-  if (!process.env.OPENROUTER_API_KEY) throw new Error("OpenRouter is not configured");
+  if (!process.env.GROQ_API_KEY) throw new Error("GROQ_API_KEY is not configured");
   const now = new Date();
   const localNow = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lagos", dateStyle: "full", timeStyle: "long", hourCycle: "h23" }).format(now);
-  const response = await fetch(OPENROUTER_API, {
+  const response = await fetch(GROQ_API, {
     method: "POST",
-    headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Reminder Parser" },
+    headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Reminder Parser" },
     body: JSON.stringify({
       model: MODEL, temperature: 0, max_tokens: 350,
       messages: [
@@ -623,7 +626,7 @@ async function saveRelationshipMemory(chatId, telegramUserId, displayName, usern
 
 async function consolidateGroupMemory(chatId) {
   const ownerId = process.env.SUPABASE_OWNER_UUID;
-  if (!ownerId || !process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.OPENROUTER_API_KEY) return;
+  if (!ownerId || !process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.GROQ_API_KEY) return;
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0,10);
   const q = new URLSearchParams({ select: "id", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), month_start: "eq." + monthStart, limit: "1" });
@@ -633,9 +636,9 @@ async function consolidateGroupMemory(chatId) {
   const people = await supabaseRequest("ultron_relationship_memories?" + peopleQuery.toString());
   if (!people.length) return;
   const facts = people.map(p => p.display_name + (p.username ? " (@" + p.username + ")" : "") + ": " + p.memory_summary).join("\n").slice(0,12000);
-  const response = await fetch(OPENROUTER_API, {
+  const response = await fetch(GROQ_API, {
     method: "POST",
-    headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Monthly Memory Consolidation" },
+    headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Monthly Memory Consolidation" },
     body: JSON.stringify({ model: MODEL, temperature: 0, max_tokens: 500, messages: [
       { role: "system", content: "Compress these explicitly shared, non-sensitive Telegram relationship facts into a concise group memory of at most 1200 characters. Keep people distinct. Do not infer sensitive facts or invent relationships. Return only the summary." },
       { role: "user", content: facts }
@@ -698,12 +701,12 @@ async function savePersistentMemory(content, memoryType = "profile", source = "a
 }
 
 async function captureDurableMemories(userText) {
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.OPENROUTER_API_KEY) return;
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.GROQ_API_KEY) return;
   if (/^\/(start|help|reset|voice_on|voice_off|memory|remember|search|images?)\b/i.test(userText)) return;
-  const response = await fetch(OPENROUTER_API, {
+  const response = await fetch(GROQ_API, {
     method: "POST",
     headers: {
-      "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY,
+      "Authorization": "Bearer " + process.env.GROQ_API_KEY,
       "Content-Type": "application/json",
       "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com",
       "X-Title": "ULTRON Memory"
@@ -731,9 +734,9 @@ async function captureDurableMemories(userText) {
 
 async function classifyResearchIntent(userText, history) {
   try {
-    const response = await fetch(OPENROUTER_API, {
+    const response = await fetch(GROQ_API, {
       method: "POST",
-      headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Tool Router" },
+      headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Tool Router" },
       body: JSON.stringify({
         model: MODEL, temperature: 0, max_tokens: 180,
         messages: [
@@ -785,10 +788,16 @@ async function analyzeImageWithGemini(dataUrl) {
 }
 
 async function transcribeTelegramAudio(bytes, format) {
-  const response = await fetch("https://openrouter.ai/api/v1/audio/transcriptions", {
+  if (!process.env.GROQ_API_KEY) throw new Error("GROQ_API_KEY is not configured");
+  const form = new FormData();
+  const extension = String(format || "ogg").replace(/[^a-z0-9]/gi, "").slice(0, 8) || "ogg";
+  form.append("file", new Blob([bytes]), "telegram-voice." + extension);
+  form.append("model", "whisper-large-v3-turbo");
+  form.append("response_format", "json");
+  const response = await fetch(GROQ_AUDIO_API, {
     method: "POST",
-    headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Telegram Audio Transcription" },
-    body: JSON.stringify({ model: process.env.OPENROUTER_AUDIO_MODEL || "fish-audio/transcribe-2-pro:free", input_audio: { data: bytes.toString("base64"), format } }),
+    headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY },
+    body: form,
     signal: AbortSignal.timeout(65000)
   });
   const payload = await response.json().catch(() => ({}));
@@ -878,9 +887,9 @@ async function createAndSendDocument(chatId, userRequest, request) {
     : format === "pptx"
     ? 'Return JSON only: {"filename":"short-name","title":"Presentation title","slides":[{"title":"Slide title","bullets":["point one","point two"],"notes":"optional speaker notes"}]}.'
     : 'Return JSON only: {"filename":"short-name","title":"Document title","sections":[{"heading":"Section heading","paragraphs":["paragraph"],"bullets":["bullet"]}]}.';
-  const response = await fetch(OPENROUTER_API, {
+  const response = await fetch(GROQ_API, {
     method: "POST",
-    headers: { "Authorization": "Bearer " + process.env.OPENROUTER_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Document Creator" },
+    headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Document Creator" },
     body: JSON.stringify({
       model: MODEL, temperature: 0.25, max_tokens: 5000,
       messages: [

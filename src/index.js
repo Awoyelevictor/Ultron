@@ -32,7 +32,7 @@ const server = http.createServer(async (req, res) => {
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.OWNER_TELEGRAM_ID),
       webSearchConfigured: Boolean(process.env.TAVILY_API_KEY && !process.env.TAVILY_API_KEY.startsWith("REPLACE_")),
       imageSearchConfigured: true,
-      imageAnalysisConfigured: Boolean(process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith("REPLACE_"))
+      imageAnalysisConfigured: Boolean(process.env.GROQ_API_KEY)
     });
   }
 
@@ -104,16 +104,7 @@ const server = http.createServer(async (req, res) => {
       catch (error) { console.error("MTProto image search failed:", error.message); }
     }
     if (imagePart) {
-      if (process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith("REPLACE_")) {
-        try {
-          const dataUrl = imagePart.image_url.url;
-          attachmentContext += "\nIMAGE VISUAL ANALYSIS (Gemini 2.5 Flash-Lite):\n" + await analyzeImageWithGemini(dataUrl);
-        } catch (error) {
-          attachmentContext += "\nIMAGE ANALYSIS FAILED: " + String(error.message || "Vision service unavailable.").slice(0, 220);
-        }
-      } else {
-        attachmentContext += "\nIMAGE RECEIVED: inspect the attached image directly using the multimodal Qwen model. Describe only visible evidence and do not invent details.";
-      }
+      attachmentContext += "\nIMAGE RECEIVED: inspect the attached image directly using the multimodal Qwen model. Describe only visible evidence and do not invent details.";
     }
 
     try {

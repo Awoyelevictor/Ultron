@@ -43,35 +43,82 @@ async def lifespan(app: FastAPI):
             else:
                 voice_calls = PyTgCalls(telegram_client)
                 await voice_calls.start()
-                owner_id = os.getenv("OWNER_TELEGRAM_ID")
-                brain_url = os.getenv("ULTRON_BRAIN_URL", "https://ultron-telegram-ai.onrender.com/mtproto-message")
+                owner_id = str(os.getenv("OWNER_TELEGRAM_ID", ""))
+                brain_url = os.getenv(
+                    "ULTRON_BRAIN_URL",
+                    "https://ultron-telegram-ai.onrender.com/mtproto-message",
+                )
                 gateway_secret = os.getenv("ULTRON_GATEWAY_SECRET")
 
-                if owner_id and gateway_secret:
+                if gateway_secret:
                     @telegram_client.on(events.NewMessage(incoming=True))
-                    async def handle_owner_private_message(event):
-                        if not event.is_private or event.sender_id != int(owner_id):
+                    async def handle_incoming_message(event):
+                        if not (event.is_private or event.is_group):
                             return
-                        message_text = (event.raw_text or "").strip()
-                        if not message_text or message_text.startswith("/"):
+
+                        sender_id = str(event.sender_id or "")
+                        chat_id = str(event.chat_id or "")
+                        if not sender_id or not chat_id:
                             return
+
                         try:
+                            sender = await event.get_sender()
+                            chat = await event.get_chat()
+
+                            # Ignore automated accounts; ULTRON should identify real participants.
+                            if getattr(sender, "bot", False):
+                                return
+
+                            first_name = getattr(sender, "first_name", None) or ""
+                            last_name = getattr(sender, "last_name", None) or ""
+                            display_name = " ".join(
+                                part for part in (first_name, last_name) if part
+                            ).strip()
+                            if not display_name:
+                                display_name = getattr(sender, "title", None) or "Unknown Telegram user"
+
+                            username = getattr(sender, "username", None) or ""
+                            chat_type = "private" if event.is_private else "group"
+                            chat_title = getattr(chat, "title", None) or ""
+
+                            message_text = (event.raw_text or "").strip()
+                            if not message_text or message_text.startswith("/"):
+                                return
+
+                            request_data = {
+                                "sender_id": sender_id,
+                                "chat_id": chat_id,
+                                "chat_type": chat_type,
+                                "chat_title": chat_title,
+                                "sender": {
+                                    "display_name": display_name,
+                                    "username": username,
+                                },
+                                "text": message_text,
+                            }
+
                             async with httpx.AsyncClient(timeout=100.0) as client:
                                 response = await client.post(
                                     brain_url,
                                     headers={"x-ultron-gateway-secret": gateway_secret},
-                                    json={"sender_id": str(event.sender_id), "chat_id": str(event.chat_id), "chat_type": "private", "text": message_text},
+                                    json=request_data,
                                 )
                                 response.raise_for_status()
                                 payload = response.json()
+
                             reply = payload.get("reply")
                             if reply:
                                 for start in range(0, len(reply), 4000):
                                     await event.respond(reply[start:start + 4000])
                         except Exception as exc:
-                            print(f"Private message bridge failed: {type(exc).__name__}: {str(exc)[:200]}")
+                            print(
+                                f"Incoming Telegram message bridge failed: "
+                                f"{type(exc).__name__}: {str(exc)[:200]}"
+                            )
                             try:
-                                await event.respond("My connection to the brain is unavailable. Try again shortly.")
+                                await event.respond(
+                                    "My connection to the brain is unavailable. Try again shortly."
+                                )
                             except Exception:
                                 pass
 
@@ -79,8 +126,14 @@ async def lifespan(app: FastAPI):
                 state.update(
                     telegram_session="connected",
                     voice_transport="initialized",
-                    messaging="listening" if owner_id and gateway_secret else "not_configured",
-                    detail=f"Authenticated as Telegram user ID {me.id}. Private messaging bridge is {'listening' if owner_id and gateway_secret else 'not configured'}; call audio pipeline is not yet enabled.",
+                    messaging="listening" if gateway_secret else "not_configured",
+                    detail=(
+                        f"Authenticated as Telegram user ID {me.id}. "
+                        f"Incoming private and group messages are "
+                        f"{'enabled' if gateway_secret else 'not configured'}; "
+                        "speaker names and usernames are passed to ULTRON; "
+                        "call audio pipeline is not yet enabled."
+                    ),
                 )
         except Exception as exc:
             state.update(
@@ -108,7 +161,7 @@ async def lifespan(app: FastAPI):
         await telegram_client.disconnect()
 
 
-app = FastAPI(title="ULTRON Voice Gateway", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="ULTRON Voice Gateway", version="0.2.0", lifespan=lifespan)
 
 
 @app.get("/")
@@ -116,7 +169,7 @@ async def root():
     return {
         "service": "ULTRON Voice Gateway",
         "status": "online",
-        "purpose": "Dedicated MTProto transport for Telegram group voice chats",
+        "purpose": "Dedicated MTProto transport for Telegram messaging and group voice chats",
         "setup": state,
     }
 

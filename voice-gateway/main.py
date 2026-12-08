@@ -107,13 +107,13 @@ async def lifespan(app: FastAPI):
                                     await event.respond("Pending message cancelled.")
                                     return
                                 match = re.search(
-                                    r"(?:message|text|send\\s+(?:a\\s+)?message\\s+to)\\s+(\\+?\\d[\\d\\s().-]{7,}\\d)\\s+(?:and\\s+say|saying|say|:)\\s+(.+)$",
+                                    r"(?:message|text|send\s+(?:a\s+)?message\s+to)\s+(\+?\d[\d\s().-]{7,}\d)\s+(?:and\s+say|saying|say|:)\s+(.+)$",
                                     message_text, re.IGNORECASE
                                 )
                                 if match:
-                                    phone = re.sub(r"[^+\\d]", "", match.group(1))
+                                    phone = re.sub(r"[^+\d]", "", match.group(1))
                                     body = match.group(2).strip()
-                                    if not phone.startswith("+") or len(re.sub(r"\\D", "", phone)) < 10 or len(body) < 1:
+                                    if not phone.startswith("+") or len(re.sub(r"\D", "", phone)) < 10 or len(body) < 1:
                                         await event.respond("Use an international phone number and include the exact message you want sent.")
                                         return
                                     try:
@@ -147,8 +147,8 @@ async def lifespan(app: FastAPI):
                                             "label": label, "created_at": time.time()
                                         }
                                         await event.respond(
-                                            "I found " + label + ".\\n\\nMessage to send:\\n" + body[:3500]
-                                            + "\\n\\nReply CONFIRM SEND to deliver it, or CANCEL to discard."
+                                            "I found " + label + ".\n\nMessage to send:\n" + body[:3500]
+                                            + "\n\nReply CONFIRM SEND to deliver it, or CANCEL to discard."
                                         )
                                     except Exception as lookup_error:
                                         print(f"Telegram contact lookup failed: {type(lookup_error).__name__}: {str(lookup_error)[:180]}")

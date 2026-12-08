@@ -28,7 +28,8 @@ const server = http.createServer(async (req, res) => {
       aiConfigured: Boolean(process.env.OPENROUTER_API_KEY),
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.OWNER_TELEGRAM_ID),
       webSearchConfigured: Boolean(process.env.TAVILY_API_KEY && !process.env.TAVILY_API_KEY.startsWith("REPLACE_")),
-      imageSearchConfigured: true
+      imageSearchConfigured: true,
+      imageAnalysisConfigured: Boolean(process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith("REPLACE_"))
     });
   }
 
@@ -98,6 +99,19 @@ const server = http.createServer(async (req, res) => {
     if (imageQuery) {
       try { imageResults = await searchImages(imageQuery); }
       catch (error) { console.error("MTProto image search failed:", error.message); }
+    }
+    if (imagePart) {
+      if (process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith("REPLACE_")) {
+        try {
+          const dataUrl = imagePart.image_url.url;
+          attachmentContext += "\\nIMAGE VISUAL ANALYSIS (Gemini 2.5 Flash-Lite):\\n" + await analyzeImageWithGemini(dataUrl);
+        } catch (error) {
+          attachmentContext += "\\nIMAGE ANALYSIS FAILED: " + String(error.message || "Vision service unavailable.").slice(0, 220);
+        }
+      } else {
+        attachmentContext += "\\nIMAGE RECEIVED, but visual analysis is not configured. Add GEMINI_API_KEY for the free-tier Gemini vision fallback; do not pretend to have inspected the image.";
+      }
+      imagePart = null;
     }
 
     try {
@@ -677,6 +691,29 @@ async function classifyResearchIntent(userText, history) {
 }
 
 
+
+async function analyzeImageWithGemini(dataUrl) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.startsWith("REPLACE_")) throw new Error("GEMINI_API_KEY is not configured");
+  const match = String(dataUrl).match(/^data:(image\\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) throw new Error("Image data or format is invalid");
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=" + encodeURIComponent(apiKey), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [
+        { text: "Describe the visible contents accurately. Read visible text where possible. Distinguish observation from uncertainty. Do not guess identities or hidden context." },
+        { inline_data: { mime_type: match[1], data: match[2] } }
+      ] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 700 }
+    }),
+    signal: AbortSignal.timeout(60000)
+  });
+  const payload = await response.json().catch(() => ({}));
+  const answer = payload?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("\\n").trim();
+  if (!response.ok || !answer) throw new Error(payload?.error?.message || "Gemini vision returned no analysis (HTTP " + response.status + ")");
+  return answer.slice(0, 5000);
+}
 
 async function transcribeTelegramAudio(bytes, format) {
   const response = await fetch("https://openrouter.ai/api/v1/audio/transcriptions", {

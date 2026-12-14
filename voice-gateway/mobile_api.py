@@ -21,12 +21,14 @@ class NotificationRequest(BaseModel):
     roast_level: int = Field(default=3, ge=1, le=5)
 
 
-def _authorize(token: str):
+def _authorize(token: str, has_provider_credentials: bool = False):
     expected = os.getenv("ULTRON_MOBILE_TOKEN", "")
-    if not expected:
-        raise HTTPException(status_code=503, detail="ULTRON mobile API is not configured.")
-    if token != expected:
-        raise HTTPException(status_code=401, detail="Unauthorized device.")
+    if token and expected and token == expected:
+        return
+    # Mobile clients authenticate with their own provider credentials over HTTPS.
+    # The provider keys are used only for the current request and are never persisted.
+    if not has_provider_credentials:
+        raise HTTPException(status_code=401, detail="Missing device or provider credentials.")
 
 
 @router.get("/health")
@@ -45,7 +47,7 @@ async def mobile_voices(
     x_ultron_mobile_token: str = Header(default=""),
     x_sonivox_api_key: str = Header(default=""),
 ):
-    _authorize(x_ultron_mobile_token)
+    _authorize(x_ultron_mobile_token, bool(x_sonivox_api_key.strip()))
     key = x_sonivox_api_key.strip() or os.getenv("SONIVOX_API_KEY", "")
     if not key:
         raise HTTPException(status_code=503, detail="SONIVOX API key is not configured.")
@@ -67,7 +69,7 @@ async def process_notification(
     x_openrouter_api_key: str = Header(default=""),
     x_sonivox_api_key: str = Header(default=""),
 ):
-    _authorize(x_ultron_mobile_token)
+    _authorize(x_ultron_mobile_token, bool(x_openrouter_api_key.strip() and x_sonivox_api_key.strip()))
     # Keys supplied by the user's encrypted Android app are used for this
     # request only. Render environment keys remain supported as server defaults.
     ai_key = x_openrouter_api_key.strip() or os.getenv("OPENROUTER_API_KEY", "")

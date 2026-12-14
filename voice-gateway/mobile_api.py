@@ -17,7 +17,7 @@ class NotificationRequest(BaseModel):
     title: str = Field(default="", max_length=250)
     body: str = Field(default="", max_length=800)
     app_name: str = Field(default="An app", max_length=100)
-    language: str = Field(default="eng", pattern="^(eng|yor|hau|ibo|twi|swh|zul|sna|ewe|amh)$")
+    language: str = Field(default="eng", pattern="^(eng|yor|hau|ibo|ful|twi|swh|zul|sna|ewe|amh)$")
     roast_level: int = Field(default=3, ge=1, le=5)
 
 

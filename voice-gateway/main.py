@@ -455,3 +455,6 @@ async def health():
 @app.get("/status")
 async def status():
     return state
+
+from mobile_api import router as mobile_router
+app.include_router(mobile_router)

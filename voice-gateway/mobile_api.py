@@ -41,9 +41,12 @@ async def mobile_health():
 
 
 @router.get("/voices")
-async def mobile_voices(x_ultron_mobile_token: str = Header(default="")):
+async def mobile_voices(
+    x_ultron_mobile_token: str = Header(default=""),
+    x_sonivox_api_key: str = Header(default=""),
+):
     _authorize(x_ultron_mobile_token)
-    key = os.getenv("SONIVOX_API_KEY", "")
+    key = x_sonivox_api_key.strip() or os.getenv("SONIVOX_API_KEY", "")
     if not key:
         raise HTTPException(status_code=503, detail="SONIVOX API key is not configured.")
     async with httpx.AsyncClient(timeout=25.0) as client:
@@ -61,10 +64,14 @@ async def mobile_voices(x_ultron_mobile_token: str = Header(default="")):
 async def process_notification(
     data: NotificationRequest,
     x_ultron_mobile_token: str = Header(default=""),
+    x_openrouter_api_key: str = Header(default=""),
+    x_sonivox_api_key: str = Header(default=""),
 ):
     _authorize(x_ultron_mobile_token)
-    ai_key = os.getenv("OPENROUTER_API_KEY", "")
-    voice_key = os.getenv("SONIVOX_API_KEY", "")
+    # Keys supplied by the user's encrypted Android app are used for this
+    # request only. Render environment keys remain supported as server defaults.
+    ai_key = x_openrouter_api_key.strip() or os.getenv("OPENROUTER_API_KEY", "")
+    voice_key = x_sonivox_api_key.strip() or os.getenv("SONIVOX_API_KEY", "")
     if not ai_key:
         raise HTTPException(status_code=503, detail="OpenRouter API key is not configured.")
     if not voice_key:

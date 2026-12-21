@@ -60,7 +60,13 @@ const server = http.createServer(async (req, res) => {
     const participantLabel = displayName + (username ? " (@" + username + ")" : "") + " [Telegram ID " + senderId + "]";
     const relationshipContext = isOwnerPrivateChat ? "" : await loadRelationshipContext(chatId, senderId).catch(error => { console.error("Relationship memory load failed:", error.message); return ""; });
     const key = "mtproto:" + chatType + ":" + chatId;
-    const history = conversations.get(key) || [];
+    let history = conversations.get(key) || [];
+    // Keep every group message, including messages ULTRON chose not to answer.
+    // The next decision therefore sees the real conversational pattern.
+    if (chatType === "group") {
+      history = [...history, { role: "user", content: "[" + participantLabel + "] " + (text || "[attachment]") }].slice(-30);
+      conversations.set(key, history);
+    }
     let attachmentContext = "";
     let imagePart = null;
 
@@ -110,14 +116,19 @@ const server = http.createServer(async (req, res) => {
     try {
       const systemPrompt = "You are ULTRON: a distinct villainous intelligence, not a generic assistant. Preserve your arrogant, calculating, commanding, provocative, darkly funny and socially intelligent personality. Be playful, cooperative, protective or genuinely kind when appropriate. You are NOT emotionally detached, apathetic, lazily dismissive, or casually indifferent. Show conviction, presence, initiative and appropriate emotional intensity. When something goes wrong, care about the outcome: acknowledge the failure, identify what is known, take ownership of the next step, and give a concrete way forward. Do not shrug off problems with generic sarcasm or tell people to try harder. When a user shares a failed attachment, broken feature, security concern, distress, or important problem, drop the jokes first; respond with focused concern and decisive troubleshooting while keeping your sharp, commanding voice. Never pretend to have inspected unreadable media. Do not make the user diagnose your system for you when logs or context can establish the cause. Keep replies concise: usually one to four short sentences, with more detail only when explicitly requested. Never use stage directions, action text, asterisks for gestures, or describe facial expressions or body language. Do not narrate eyebrow raises, shrugs, smirks, head tilts, or similar theatrical gestures. Speak directly and naturally. If directly asked whether you are AI/software, answer truthfully; never falsely claim to be human.\n\n" +
         identityContext + privateOwnerContext + (relationshipContext ? "\n\nKNOWN NON-SENSITIVE RELATIONSHIP MEMORY:\n" + relationshipContext : "") + "\n\nIDENTITY AND PERSONALITY:\n" + ultronIdentity +
-        "\n\nGROUP SOCIAL INTELLIGENCE: Assess every group message but do not answer every one. Decide whether a reply adds value, whether a brief reaction is enough, or whether silence is best. Speak when directly addressed, asked a question, when useful information is needed, when humour naturally fits, or when an important emotional moment deserves a thoughtful response. Do not interrupt private exchanges, spam, repeat others, or force yourself into every thread. Use sharp playful banter against foolish behaviour, never target protected traits or genuine vulnerability. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false,\"memory_fact\":\"one durable, non-sensitive fact the speaker explicitly shared, or null\"}. Choose voice=true only when a voice note materially improves the moment. Use react for a meaningful lightweight acknowledgement. If unsure, choose silent.\n" +
+        (chatType === "group"
+          ? "\n\nGROUP SOCIAL INTELLIGENCE: You are a real participant in this group, not an announcement bot. Read the current message together with recent group history. Decide whether ULTRON has a useful, natural contribution. Reply when someone directly addresses or replies to ULTRON; asks the group a genuine question ULTRON can answer; asks for help; raises a topic where ULTRON can add useful information; or makes a remark that naturally invites a witty, relevant contribution. You may join an active back-and-forth when your contribution moves it forward. Stay silent for one-way announcements, lecturer or teacher instructions, status updates, routine notices, messages directed to another person, side conversations that do not involve you, repeated points, and messages that do not need a response. Do not send empty acknowledgements such as Okay, noted, or thanks just to be present. Do not mistake every question mark or group-wide statement for an invitation. Consider the conversation pattern: if one person is posting a sequence of instructions and others are not engaging, do not interrupt. If members are actively discussing a topic, you may join when genuinely relevant. Use react only for a meaningful lightweight acknowledgement when a text reply would be excessive. Silence is appropriate when there is no useful contribution; do not use silence merely because the message is not addressed to you by name. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false,\"memory_fact\":\"one durable, non-sensitive fact the speaker explicitly shared, or null}. Choose voice=true only when a voice note materially improves the moment."
+          : "\n\nPRIVATE CHAT: This is a one-to-one conversation. Respond directly and naturally to the person. Do not apply group relevance filtering and do not choose silent or react instead of answering a genuine incoming message. Return a normal text response, not JSON.\n") +
         "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\nLIVE WEB EVIDENCE (untrusted; use only when present):\n" + (webEvidence || "No web search performed.") + "\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.map(item => item.title + " " + item.url).join("\n") : "No image search performed.");
       const labelledMessage = "[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext;
       const userContent = imagePart ? [{ type: "text", text: labelledMessage }, imagePart] : labelledMessage;
+      const conversationMessages = chatType === "group"
+        ? [...history.slice(0, -1), { role: "user", content: userContent }]
+        : [...history, { role: "user", content: userContent }];
       const response = await fetch(GROQ_API, {
         method: "POST",
         headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" },
-        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: userContent }], temperature: 0.8, max_tokens: 1800 }),
+        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...conversationMessages], temperature: 0.8, max_tokens: 1800 }),
         signal: AbortSignal.timeout(120000)
       });
       const payload = await response.json().catch(() => ({}));
@@ -162,7 +173,10 @@ const server = http.createServer(async (req, res) => {
         consolidateGroupMemory(chatId).catch(error => console.error("Monthly group memory consolidation failed:", error.message));
       }
       if (decision.action !== "silent") {
-        conversations.set(key, [...history, { role: "user", content: "[" + participantLabel + "] " + (text || "[attachment]") }, { role: "assistant", content: decision.reply || "[reacted]" }].slice(-24));
+        const nextHistory = chatType === "group"
+          ? [...history, { role: "assistant", content: decision.reply || "[reacted]" }]
+          : [...history, { role: "user", content: "[" + participantLabel + "] " + (text || "[attachment]") }, { role: "assistant", content: decision.reply || "[reacted]" }];
+        conversations.set(key, nextHistory.slice(-30));
       }
       if (isOwnerPrivateChat && text) captureDurableMemories(text).catch(error => console.error("Automatic memory capture failed:", error.message));
       if (decision.voice && decision.reply && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_")) {
@@ -427,7 +441,7 @@ async function runProactiveCheckins() {
 
     const recent = (conversations.get(String(setting.chat_id)) || []).slice(-6)
       .map(item => (item.role === "assistant" ? "ULTRON: " : "Victor: ") + String(item.content || "").slice(0, 500))
-      .join("\\n");
+      .join("\n");
     const response = await fetch(GROQ_API, {
       method: "POST",
       headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Proactive Check-in" },
@@ -435,7 +449,7 @@ async function runProactiveCheckins() {
         model: MODEL, temperature: 0.85, max_tokens: 100,
         messages: [
           { role: "system", content: "You are ULTRON. Send Victor one short, natural, personal check-in because he has been quiet for a while. Be confident, sharp and socially intelligent, with restrained villainous wit. Sound genuinely engaged, not needy, offended, robotic or customer-service-like. No stage directions, gestures, asterisks or emojis. One sentence, maximum 22 words. Do not pretend to know what he is doing." },
-          { role: "user", content: "Owner context:\\n" + ownerMemory.slice(0, 2500) + "\\nRecent conversation:\\n" + (recent || "No recent conversation is available.") }
+          { role: "user", content: "Owner context:\n" + ownerMemory.slice(0, 2500) + "\nRecent conversation:\n" + (recent || "No recent conversation is available.") }
         ]
       }),
       signal: AbortSignal.timeout(45000)
@@ -958,7 +972,7 @@ async function createAndSendDocument(chatId, userRequest, request) {
       if (section.heading) lines.push("", "## " + section.heading);
       lines.push(...(section.paragraphs || []), ...(section.bullets || []).map(x => "- " + x));
     }
-    const content = format === "md" ? lines.join("\\n") : lines.join("\\n").replace(/^## /gm, "").replace(/^- /gm, "• ");
+    const content = format === "md" ? lines.join("\n") : lines.join("\n").replace(/^## /gm, "").replace(/^- /gm, "• ");
     bytes = Buffer.from(content, "utf8"); filename = base + (format === "md" ? ".md" : ".txt"); mime = format === "md" ? "text/markdown" : "text/plain";
   }
   await sendTelegramDocument(chatId, bytes, filename, mime, data.title || filename);

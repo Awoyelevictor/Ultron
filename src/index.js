@@ -153,7 +153,7 @@ const server = http.createServer(async (req, res) => {
               if (typeof delta === "string" && delta) {
                 answer += delta;
                 if (chatType === "private") {
-                  res.write("event: delta\ndata: " + JSON.stringify({ text: delta }) + "\n\n");
+                  res.write("event: delta\ndata: " + JSON.stringify({ type: "delta", text: delta }) + "\n\n");
                 }
               }
             } catch {}
@@ -219,7 +219,7 @@ const server = http.createServer(async (req, res) => {
       if (imageResults.length) deliverImages(chatId, imageResults).catch(error => console.error("Image delivery failed:", error.message));
       const result = { ok: true, action: decision.action, reply: decision.voice ? "" : decision.reply, reaction: decision.reaction };
       if (incoming.stream === true) {
-        res.write("event: result\ndata: " + JSON.stringify(result) + "\n\n");
+        res.write("event: result\ndata: " + JSON.stringify({ type: "result", ...result }) + "\n\n");
         res.write("event: done\ndata: {}\n\n");
         res.end();
         return;
@@ -227,6 +227,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, result);
     } catch (error) {
       console.error("MTProto message processing failed:", error.message);
+      if (res.headersSent) return res.end();
       return json(res, 502, { error: "Message processing failed." });
     }
   }

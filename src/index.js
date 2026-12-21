@@ -219,6 +219,11 @@ const server = http.createServer(async (req, res) => {
       if (imageResults.length) deliverImages(chatId, imageResults).catch(error => console.error("Image delivery failed:", error.message));
       const result = { ok: true, action: decision.action, reply: decision.voice ? "" : decision.reply, reaction: decision.reaction };
       if (incoming.stream === true) {
+        if (chatType === "group" && result.action === "reply" && result.reply) {
+          for (let offset = 0; offset < result.reply.length; offset += 80) {
+            res.write("event: delta\\ndata: " + JSON.stringify({ type: "delta", text: result.reply.slice(offset, offset + 80) }) + "\\n\\n");
+          }
+        }
         res.write("event: result\ndata: " + JSON.stringify({ type: "result", ...result }) + "\n\n");
         res.write("event: done\ndata: {}\n\n");
         res.end();

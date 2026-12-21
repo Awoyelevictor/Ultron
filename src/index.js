@@ -128,13 +128,46 @@ const server = http.createServer(async (req, res) => {
       const response = await fetch(GROQ_API, {
         method: "POST",
         headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" },
-        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...conversationMessages], temperature: 0.8, max_tokens: 1800 }),
+        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...conversationMessages], temperature: 0.8, max_tokens: 1800, stream: incoming.stream === true }),
         signal: AbortSignal.timeout(120000)
       });
-      const payload = await response.json().catch(() => ({}));
-      const answer = payload?.choices?.[0]?.message?.content;
+      let answer = "";
+      if (incoming.stream === true && response.ok && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const raw = line.slice(5).trim();
+            if (!raw || raw === "[DONE]") continue;
+            try {
+              const packet = JSON.parse(raw);
+              const delta = packet.choices?.[0]?.delta?.content;
+              if (typeof delta === "string" && delta) {
+                answer += delta;
+                if (chatType === "private") {
+                  res.write("event: delta\\ndata: " + JSON.stringify({ text: delta }) + "\\n\\n");
+                }
+              }
+            } catch {}
+          }
+        }
+      } else {
+        const payload = await response.json().catch(() => ({}));
+        answer = payload?.choices?.[0]?.message?.content || "";
+        if (!response.ok) console.error("MTProto AI request failed:", response.status, payload?.error?.message || "empty response");
+      }
       if (!response.ok || typeof answer !== "string" || !answer.trim()) {
-        console.error("MTProto AI request failed:", response.status, payload?.error?.message || "empty response");
+        if (incoming.stream === true) {
+          res.writeHead(502, { "content-type": "application/json" });
+          return res.end(JSON.stringify({ error: "ULTRON brain could not generate a reply." }));
+        }
         return json(res, 502, { error: "ULTRON brain could not generate a reply." });
       }
 
@@ -183,7 +216,14 @@ const server = http.createServer(async (req, res) => {
         sendSonivoxVoice(chatId, decision.reply).catch(error => console.error("Optional voice note failed:", error.message));
       }
       if (imageResults.length) deliverImages(chatId, imageResults).catch(error => console.error("Image delivery failed:", error.message));
-      return json(res, 200, { ok: true, action: decision.action, reply: decision.voice ? "" : decision.reply, reaction: decision.reaction });
+      const result = { ok: true, action: decision.action, reply: decision.voice ? "" : decision.reply, reaction: decision.reaction };
+      if (incoming.stream === true) {
+        res.write("event: result\\ndata: " + JSON.stringify(result) + "\\n\\n");
+        res.write("event: done\\ndata: {}\\n\\n");
+        res.end();
+        return;
+      }
+      return json(res, 200, result);
     } catch (error) {
       console.error("MTProto message processing failed:", error.message);
       return json(res, 502, { error: "Message processing failed." });

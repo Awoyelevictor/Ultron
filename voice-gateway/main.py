@@ -394,7 +394,7 @@ async def lifespan(app: FastAPI):
                                             streamed_text += delta
                                             pending_text += delta
                                             now = time.monotonic()
-                                            if event.is_private and (len(pending_text) >= 80 or now - last_edit >= 0.8):
+                                            if len(pending_text) >= 80 or now - last_edit >= 0.8:
                                                 preview = streamed_text[:3900]
                                                 if streamed_message is None:
                                                     streamed_message = await event.respond(preview)
@@ -418,7 +418,7 @@ async def lifespan(app: FastAPI):
                                     print(f"Telegram reaction failed: {type(reaction_error).__name__}: {str(reaction_error)[:120]}")
                             reply = payload.get("reply")
                             if reply:
-                                if event.is_private and streamed_message:
+                                if streamed_message:
                                     first_part = reply[:3900]
                                     if streamed_message.raw_text != first_part:
                                         await streamed_message.edit(first_part)

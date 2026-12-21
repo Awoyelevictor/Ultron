@@ -133,6 +133,7 @@ const server = http.createServer(async (req, res) => {
       });
       let answer = "";
       if (incoming.stream === true && response.ok && response.body) {
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "connection": "keep-alive" });
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -140,7 +141,7 @@ const server = http.createServer(async (req, res) => {
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\\n");
+          const lines = buffer.split("\n");
           buffer = lines.pop() || "";
           for (const line of lines) {
             if (!line.startsWith("data:")) continue;
@@ -152,7 +153,7 @@ const server = http.createServer(async (req, res) => {
               if (typeof delta === "string" && delta) {
                 answer += delta;
                 if (chatType === "private") {
-                  res.write("event: delta\\ndata: " + JSON.stringify({ text: delta }) + "\\n\\n");
+                  res.write("event: delta\ndata: " + JSON.stringify({ text: delta }) + "\n\n");
                 }
               }
             } catch {}
@@ -218,8 +219,8 @@ const server = http.createServer(async (req, res) => {
       if (imageResults.length) deliverImages(chatId, imageResults).catch(error => console.error("Image delivery failed:", error.message));
       const result = { ok: true, action: decision.action, reply: decision.voice ? "" : decision.reply, reaction: decision.reaction };
       if (incoming.stream === true) {
-        res.write("event: result\\ndata: " + JSON.stringify(result) + "\\n\\n");
-        res.write("event: done\\ndata: {}\\n\\n");
+        res.write("event: result\ndata: " + JSON.stringify(result) + "\n\n");
+        res.write("event: done\ndata: {}\n\n");
         res.end();
         return;
       }

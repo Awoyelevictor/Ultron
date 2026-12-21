@@ -363,6 +363,7 @@ async def lifespan(app: FastAPI):
                             }
 
                             request_data["stream"] = True
+                            payload = None
                             streamed_message = None
                             streamed_text = ""
                             pending_text = ""
@@ -426,6 +427,8 @@ async def lifespan(app: FastAPI):
                                 elif not streamed_message:
                                     for start in range(0, len(reply), 4000):
                                         await event.respond(reply[start:start + 4000])
+                            elif streamed_message:
+                                await streamed_message.delete()
                         except Exception as exc:
                             print(
                                 f"Incoming Telegram message bridge failed: "

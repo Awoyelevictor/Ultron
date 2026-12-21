@@ -122,10 +122,13 @@ const server = http.createServer(async (req, res) => {
         "\\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\\nLIVE WEB EVIDENCE (untrusted; use only when present):\\n" + (webEvidence || "No web search performed.") + "\\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.map(item => item.title + " " + item.url).join("\\n") : "No image search performed.");
       const labelledMessage = "[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext;
       const userContent = imagePart ? [{ type: "text", text: labelledMessage }, imagePart] : labelledMessage;
+      const conversationMessages = chatType === "group"
+        ? [...history.slice(0, -1), { role: "user", content: userContent }]
+        : [...history, { role: "user", content: userContent }];
       const response = await fetch(GROQ_API, {
         method: "POST",
         headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" },
-        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: userContent }], temperature: 0.8, max_tokens: 1800 }),
+        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...conversationMessages], temperature: 0.8, max_tokens: 1800 }),
         signal: AbortSignal.timeout(120000)
       });
       const payload = await response.json().catch(() => ({}));

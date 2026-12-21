@@ -362,16 +362,52 @@ async def lifespan(app: FastAPI):
                                 "attachment": attachment,
                             }
 
+                            request_data["stream"] = True
+                            streamed_message = None
+                            streamed_text = ""
+                            pending_text = ""
+                            last_edit = time.monotonic()
                             async with httpx.AsyncClient(timeout=150.0) as client:
-                                response = await client.post(
+                                async with client.stream(
+                                    "POST",
                                     brain_url,
                                     headers={"x-ultron-gateway-secret": gateway_secret},
                                     json=request_data,
-                                )
-                                response.raise_for_status()
-                                payload = response.json()
-
+                                ) as response:
+                                    response.raise_for_status()
+                                    async for line in response.aiter_lines():
+                                        if not line.startswith("data:"):
+                                            continue
+                                        raw = line[5:].strip()
+                                        if not raw:
+                                            continue
+                                        try:
+                                            packet = __import__("json").loads(raw)
+                                        except Exception:
+                                            continue
+                                        event_type = packet.get("type")
+                                        if event_type == "delta":
+                                            delta = packet.get("text", "")
+                                            if not isinstance(delta, str) or not delta:
+                                                continue
+                                            streamed_text += delta
+                                            pending_text += delta
+                                            now = time.monotonic()
+                                            if event.is_private and (len(pending_text) >= 80 or now - last_edit >= 0.8):
+                                                preview = streamed_text[:3900]
+                                                if streamed_message is None:
+                                                    streamed_message = await event.respond(preview)
+                                                else:
+                                                    await streamed_message.edit(preview)
+                                                pending_text = ""
+                                                last_edit = now
+                                        elif event_type == "result":
+                                            payload = packet
+                            if not payload:
+                                raise RuntimeError("Brain stream ended without a result event.")
                             if payload.get("action") == "silent":
+                                if streamed_message:
+                                    await streamed_message.delete()
                                 return
                             reaction = payload.get("reaction")
                             if reaction:
@@ -381,8 +417,15 @@ async def lifespan(app: FastAPI):
                                     print(f"Telegram reaction failed: {type(reaction_error).__name__}: {str(reaction_error)[:120]}")
                             reply = payload.get("reply")
                             if reply:
-                                for start in range(0, len(reply), 4000):
-                                    await event.respond(reply[start:start + 4000])
+                                if event.is_private and streamed_message:
+                                    first_part = reply[:3900]
+                                    if streamed_message.raw_text != first_part:
+                                        await streamed_message.edit(first_part)
+                                    for start in range(3900, len(reply), 3900):
+                                        await event.respond(reply[start:start + 3900])
+                                elif not streamed_message:
+                                    for start in range(0, len(reply), 4000):
+                                        await event.respond(reply[start:start + 4000])
                         except Exception as exc:
                             print(
                                 f"Incoming Telegram message bridge failed: "

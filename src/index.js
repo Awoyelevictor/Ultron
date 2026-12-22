@@ -1,9 +1,5 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
-import { Document, Packer, Paragraph, HeadingLevel, TextRun } from "docx";
-import ExcelJS from "exceljs";
-import pptxgen from "pptxgenjs";
-import PDFDocument from "pdfkit";
 
 const PORT = Number(process.env.PORT || 3000);
 const TELEGRAM_API = "https://api.telegram.org";
@@ -933,6 +929,15 @@ function detectFileRequest(text) {
 
 async function createAndSendDocument(chatId, userRequest, request) {
   const format = request.format;
+  // Load heavyweight document-generation packages only when a file is requested.
+  const docx = format === "docx" ? await import("docx") : null;
+  const excelModule = format === "xlsx" || format === "csv" ? await import("exceljs") : null;
+  const ExcelJS = excelModule?.default || excelModule;
+  const pptxModule = format === "pptx" ? await import("pptxgenjs") : null;
+  const pptxgen = pptxModule?.default || pptxModule;
+  const pdfModule = format === "pdf" ? await import("pdfkit") : null;
+  const PDFDocument = pdfModule?.default || pdfModule;
+  const { Document, Packer, Paragraph, HeadingLevel, TextRun } = docx || {};
   const schema = format === "xlsx" || format === "csv"
     ? 'Return JSON only: {"filename":"short-name","title":"Workbook title","sheets":[{"name":"Sheet1","headers":["Column"],"rows":[["value"]]}]}.'
     : format === "pptx"

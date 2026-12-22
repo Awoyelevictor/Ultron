@@ -292,7 +292,33 @@ async def lifespan(app: FastAPI):
 
                                         if action == "invite":
                                             try:
-                                                target_user = await telegram_client.get_entity(invite_username)
+                                                target_user = None
+                                                lookup_error = None
+                                                try:
+                                                    target_user = await telegram_client.get_entity(invite_username)
+                                                except Exception as direct_lookup_error:
+                                                    lookup_error = direct_lookup_error
+
+                                                # Username resolution can fail for users already known to
+                                                # this account. Search the authenticated account's saved
+                                                # Telegram contacts before giving up.
+                                                if target_user is None:
+                                                    try:
+                                                        from telethon.tl.functions.contacts import GetContactsRequest
+                                                        contact_result = await telegram_client(GetContactsRequest(hash=0))
+                                                        wanted = invite_username.lstrip("@").casefold()
+                                                        for contact in getattr(contact_result, "users", []) or []:
+                                                            contact_username = (getattr(contact, "username", None) or "").casefold()
+                                                            if contact_username == wanted:
+                                                                target_user = contact
+                                                                print("Invite target resolved from ULTRON's saved Telegram contacts.")
+                                                                break
+                                                    except Exception as contacts_error:
+                                                        print(f"Saved Telegram contact lookup failed: {type(contacts_error).__name__}: {str(contacts_error)[:160]}")
+
+                                                if target_user is None:
+                                                    raise lookup_error or ValueError("No matching Telegram user was found in username lookup or saved contacts.")
+
                                                 if getattr(target_user, "bot", False) or getattr(target_user, "deleted", False):
                                                     await event.respond("That username does not resolve to a reachable personal Telegram account.")
                                                     return

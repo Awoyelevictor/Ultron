@@ -317,6 +317,7 @@ async def lifespan(app: FastAPI):
                                         actor_permissions = await telegram_client.get_permissions(chat, actor)
                                         me = await telegram_client.get_me()
                                         me_permissions = await telegram_client.get_permissions(chat, me)
+                                        print(f"Telegram permission diagnostic: me_id={getattr(me, 'id', None)} is_admin={getattr(me_permissions, 'is_admin', None)} is_creator={getattr(me_permissions, 'is_creator', None)} admin_rights={getattr(me_permissions, 'admin_rights', None)!r}")
                                         actor_is_creator = bool(getattr(actor_permissions, "is_creator", False))
                                         me_is_creator = bool(getattr(me_permissions, "is_creator", False))
                                         actor_is_admin = bool(getattr(actor_permissions, "is_admin", False) or actor_is_creator)

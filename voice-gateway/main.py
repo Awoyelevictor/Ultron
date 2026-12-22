@@ -183,7 +183,29 @@ async def lifespan(app: FastAPI):
                                 )
                                 remove_username = None
                                 pending_kick_key = (chat_id, sender_id)
-                                if confirm_kick_match:
+                                pending_kick = pending_group_kicks.get(pending_kick_key)
+                                pending_is_valid = bool(
+                                    pending_kick
+                                    and time.time() - pending_kick.get("created_at", 0) <= 300
+                                )
+                                affirmative = bool(re.fullmatch(
+                                    r"(?:yes|yeah|yep|yup|sure|do it|go ahead|please do|kick him|kick her|confirm)(?: bro| man| please)?[.! ]*",
+                                    normalized,
+                                    re.IGNORECASE,
+                                ))
+                                negative = bool(re.fullmatch(
+                                    r"(?:no|nope|nah|cancel|leave it|don't|do not)(?: bro| man| please)?[.! ]*",
+                                    normalized,
+                                    re.IGNORECASE,
+                                ))
+                                if pending_is_valid and affirmative:
+                                    remove_username = pending_kick["username"]
+                                    pending_group_kicks.pop(pending_kick_key, None)
+                                elif pending_is_valid and negative:
+                                    pending_group_kicks.pop(pending_kick_key, None)
+                                    await event.respond("Alright, leaving them.")
+                                    return
+                                elif confirm_kick_match:
                                     confirmed_username = confirm_kick_match.group(1)
                                     pending_kick = pending_group_kicks.get(pending_kick_key)
                                     if (pending_kick
@@ -202,7 +224,7 @@ async def lifespan(app: FastAPI):
                                         "created_at": time.time(),
                                     }
                                     await event.respond(
-                                        "You sure you want me to kick " + remove_username + "? Reply: Confirm kick " + remove_username
+                                        "Want me to kick " + remove_username + "? Just say yes."
                                     )
                                     return
 

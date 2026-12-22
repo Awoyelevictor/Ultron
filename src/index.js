@@ -913,25 +913,22 @@ async function classifyResearchIntent(userText, history) {
 
 
 async function analyzeImageWithGemini(dataUrl) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.startsWith("REPLACE_")) throw new Error("GEMINI_API_KEY is not configured");
   const match = String(dataUrl).match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
   if (!match) throw new Error("Image data or format is invalid");
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=" + encodeURIComponent(apiKey), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
+  const response = await fetchChatWithFallback({
     body: JSON.stringify({
-      contents: [{ role: "user", parts: [
-        { text: "Describe the visible contents accurately. Read visible text where possible. Distinguish observation from uncertainty. Do not guess identities or hidden context." },
-        { inline_data: { mime_type: match[1], data: match[2] } }
-      ] }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: 700 }
+      temperature: 0.2,
+      max_tokens: 900,
+      messages: [{ role: "user", content: [
+        { type: "text", text: "Describe the visible contents accurately. Read visible text where possible. Distinguish observation from uncertainty. Do not guess identities or hidden context." },
+        { type: "image_url", image_url: { url: dataUrl } }
+      ] }]
     }),
     signal: AbortSignal.timeout(60000)
   });
-  const payload = await response.json().catch(() => ({}));
-  const answer = payload?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("\n").trim();
-  if (!response.ok || !answer) throw new Error(payload?.error?.message || "Gemini vision returned no analysis (HTTP " + response.status + ")");
+  const payload = await response.json();
+  const answer = payload?.choices?.[0]?.message?.content;
+  if (typeof answer !== "string" || !answer.trim()) throw new Error("AI vision returned no analysis");
   return answer.slice(0, 5000);
 }
 

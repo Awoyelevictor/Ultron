@@ -46,7 +46,8 @@ const server = http.createServer(async (req, res) => {
     const attachment = incoming.attachment && typeof incoming.attachment === "object" ? incoming.attachment : null;
     if (!senderId || !chatId || !["private", "group"].includes(chatType)) return json(res, 400, { error: "Invalid Telegram sender or chat metadata." });
     if ((!text && !attachment) || text.length > 12000) return json(res, 400, { error: "Message is empty or too long." });
-    if (!process.env.GROQ_API_KEY) return json(res, 503, { error: "AI is not configured." });
+    const hasMtprotoAI = ["GEMINI_API_KEY", "GROK_API_KEY", "KIMI_API_KEY", "OPENROUTER_API_KEY"].some(name => Boolean(process.env[name]));
+    if (!hasMtprotoAI) return json(res, 503, { error: "No AI provider key is configured for ULTRON's Telegram account." });
 
     const sender = incoming.sender && typeof incoming.sender === "object" ? incoming.sender : {};
     const displayName = String(sender.display_name || "Unknown Telegram user").slice(0, 120);
@@ -121,14 +122,45 @@ const server = http.createServer(async (req, res) => {
       const conversationMessages = chatType === "group"
         ? [...history.slice(0, -1), { role: "user", content: userContent }]
         : [...history, { role: "user", content: userContent }];
-      const response = await fetch(GROQ_API, {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" },
-        body: JSON.stringify({ model: imagePart ? (process.env.GROQ_MODEL || MODEL) : MODEL, messages: [{ role: "system", content: systemPrompt }, ...conversationMessages], temperature: 0.8, max_tokens: 1800, stream: incoming.stream === true }),
-        signal: AbortSignal.timeout(120000)
-      });
+      const mtprotoProviders = [
+        { name: "Gemini", key: process.env.GEMINI_API_KEY, url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: process.env.GEMINI_MODEL || "gemini-2.5-flash-lite" },
+        { name: "Grok", key: process.env.GROK_API_KEY, url: "https://api.x.ai/v1/chat/completions", model: process.env.GROK_MODEL || "grok-3-mini" },
+        { name: "Kimi", key: process.env.KIMI_API_KEY, url: "https://api.moonshot.ai/v1/chat/completions", model: process.env.KIMI_MODEL || "kimi-k2.5" },
+        { name: "OpenRouter", key: process.env.OPENROUTER_API_KEY, url: "https://openrouter.ai/api/v1/chat/completions", model: process.env.OPENROUTER_MODEL || "openrouter/free" }
+      ].filter(provider => provider.key && !provider.key.startsWith("REPLACE_"));
+      let response = null;
+      let activeProvider = "";
+      let lastProviderError = "";
+      for (const provider of mtprotoProviders) {
+        try {
+          const candidate = await fetch(provider.url, {
+            method: "POST",
+            headers: {
+              "Authorization": "Bearer " + provider.key,
+              "Content-Type": "application/json",
+              ...(provider.name === "OpenRouter" ? { "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Social Intelligence" } : {})
+            },
+            body: JSON.stringify({ model: provider.model, messages: [{ role: "system", content: systemPrompt }, ...conversationMessages], temperature: 0.8, max_tokens: 1800, stream: incoming.stream === true }),
+            signal: AbortSignal.timeout(120000)
+          });
+          if (candidate.ok) {
+            response = candidate;
+            activeProvider = provider.name;
+            break;
+          }
+          const detail = await candidate.text().catch(() => "");
+          lastProviderError = provider.name + " HTTP " + candidate.status + ": " + detail.slice(0, 500);
+          console.error("MTProto AI provider failed:", lastProviderError);
+          if (![408, 409, 425, 429].includes(candidate.status) && candidate.status < 500) break;
+        } catch (error) {
+          lastProviderError = provider.name + ": " + String(error.message || error);
+          console.error("MTProto AI provider unavailable:", lastProviderError);
+        }
+      }
+      if (response) console.log("MTProto AI provider selected:", activeProvider);
+      else console.error("All MTProto AI providers failed:", lastProviderError);
       let answer = "";
-      if (incoming.stream === true && response.ok && response.body) {
+      if (incoming.stream === true && response?.ok && response.body) {
         res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "connection": "keep-alive" });
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -156,11 +188,11 @@ const server = http.createServer(async (req, res) => {
           }
         }
       } else {
-        const payload = await response.json().catch(() => ({}));
+        const payload = await response?.json().catch(() => ({})) || {};
         answer = payload?.choices?.[0]?.message?.content || "";
-        if (!response.ok) console.error("MTProto AI request failed:", response.status, payload?.error?.message || "empty response");
+        if (response && !response.ok) console.error("MTProto AI request failed:", response.status, payload?.error?.message || "empty response");
       }
-      if (!response.ok || typeof answer !== "string" || !answer.trim()) {
+      if (!response?.ok || typeof answer !== "string" || !answer.trim()) {
         if (incoming.stream === true) {
           res.writeHead(502, { "content-type": "application/json" });
           return res.end(JSON.stringify({ error: "ULTRON brain could not generate a reply." }));

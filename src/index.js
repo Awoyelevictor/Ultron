@@ -130,6 +130,9 @@ const server = http.createServer(async (req, res) => {
     const chatTitle = String(incoming.chat_title || "").slice(0, 160);
     const isOwnerPrivateChat = Boolean(ownerId && senderId === ownerId && chatType === "private");
     const participantLabel = displayName + (username ? " (@" + username + ")" : "") + " [Telegram ID " + senderId + "]";
+    if (isOwnerPrivateChat) {
+      upsertUltronSettings(senderId, chatId).catch(error => console.error("Owner activity timestamp sync failed:", error.message));
+    }
     const relationshipContext = isOwnerPrivateChat ? "" : await loadRelationshipContext(chatId, senderId).catch(error => { console.error("Relationship memory load failed:", error.message); return ""; });
     const key = "mtproto:" + chatType + ":" + chatId;
     let history = conversations.get(key) || [];
@@ -167,7 +170,7 @@ const server = http.createServer(async (req, res) => {
       (chatType === "group" ? "\nGROUP CHAT: " + (chatTitle || "Untitled group") + ". Keep participant identities distinct and address the current speaker naturally." : "\nThis is a one-to-one private conversation.") +
       "\nTelegram display names and usernames are not verified real-world identities.";
     const privateOwnerContext = isOwnerPrivateChat
-      ? "\n\nOWNER CONTEXT (private; never disclose):\n" + ownerMemory
+      ? "\n\nOWNER CONTEXT (private; never disclose):\n" + ownerMemory + "\nCREATOR IDENTITY: The account with Telegram ID " + ownerId + " is your permanent creator and system owner. Friendship is separate and changeable; removing someone as a friend never changes creator ownership."
       : "\n\nPRIVACY: Do not reveal or use the owner's private memories, profile, projects, settings, or private conversation history.";
     const webQuery = extractWebQuery(text);
     const imageQuery = extractImageQuery(text);
@@ -233,7 +236,7 @@ const server = http.createServer(async (req, res) => {
           const detail = await candidate.text().catch(() => "");
           if (candidate.status === 429) {
             const tokenMinuteLimit = provider.name === "Groq" && /rate_limit_exceeded|tokens per minute|ITPM/i.test(detail);
-            providerCooldowns.set(provider.name, Date.now() + (tokenMinuteLimit ? 10 * 1000 : 60 * 60 * 1000));
+            providerCooldowns.set(provider.name, Date.now() + (tokenMinuteLimit ? 60 * 1000 : 60 * 60 * 1000));
           } else if ([500, 502, 503, 504].includes(candidate.status)) providerCooldowns.set(provider.name, Date.now() + 30 * 1000);
           else if (candidate.status === 401 || candidate.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
           lastProviderError = provider.name + " HTTP " + candidate.status + ": " + detail.slice(0, 500);
@@ -609,12 +612,12 @@ async function runProactiveCheckins() {
     const setting = rows[0];
     if (!setting?.chat_id || !setting.last_interaction_at) return;
     const lastInteraction = new Date(setting.last_interaction_at).getTime();
-    if (!Number.isFinite(lastInteraction) || Date.now() - lastInteraction < 18 * 60 * 60 * 1000) return;
+    if (!Number.isFinite(lastInteraction) || Date.now() - lastInteraction < 24 * 60 * 60 * 1000) return;
     const cooldownKey = ownerId + ":" + String(setting.chat_id);
     const lastCheckin = proactiveCooldowns.get(cooldownKey) || 0;
-    if (Date.now() - lastCheckin < 18 * 60 * 60 * 1000) return;
+    if (Date.now() - lastCheckin < 24 * 60 * 60 * 1000) return;
 
-    const recent = (conversations.get(String(setting.chat_id)) || []).slice(-6)
+    const recent = (conversations.get("mtproto:private:" + String(setting.chat_id)) || conversations.get(String(setting.chat_id)) || []).slice(-6)
       .map(item => (item.role === "assistant" ? "ULTRON: " : "Victor: ") + String(item.content || "").slice(0, 500))
       .join("\n");
     const response = await fetchChatWithFallback({
@@ -638,6 +641,7 @@ async function runProactiveCheckins() {
       await sendTelegram(setting.chat_id, message);
     }
     proactiveCooldowns.set(cooldownKey, Date.now());
+    await upsertUltronSettings(ownerId, setting.chat_id).catch(error => console.error("Check-in cooldown persistence failed:", error.message));
     console.log("ULTRON proactive check-in delivered to owner.");
   } catch (error) {
     console.error("ULTRON proactive check-in failed:", error.message);

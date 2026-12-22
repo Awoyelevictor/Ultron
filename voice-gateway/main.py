@@ -448,6 +448,28 @@ async def lifespan(app: FastAPI):
                                         await event.respond(reply[start:start + 4000])
                             elif streamed_message:
                                 await streamed_message.delete()
+                            voice_segments = payload.get("voice_audio_base64") or []
+                            if isinstance(voice_segments, list):
+                                for segment_index, encoded_audio in enumerate(voice_segments[:4]):
+                                    try:
+                                        import base64
+                                        import subprocess
+                                        import imageio_ffmpeg
+                                        raw_audio = base64.b64decode(str(encoded_audio), validate=True)
+                                        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+                                        converted = subprocess.run(
+                                            [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0", "-vn", "-c:a", "libopus", "-b:a", "32k", "-vbr", "on", "-application", "voip", "-f", "ogg", "pipe:1"],
+                                            input=raw_audio, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45, check=True
+                                        )
+                                        await telegram_client.send_file(
+                                            event.chat_id,
+                                            file=("ultron-voice.ogg", converted.stdout),
+                                            voice_note=True,
+                                            force_document=False,
+                                        )
+                                        print(f"Optional SONIVOX voice note {segment_index + 1} delivered through ULTRON's own Telegram account.")
+                                    except Exception as voice_error:
+                                        print(f"Optional voice-note delivery failed: {type(voice_error).__name__}: {str(voice_error)[:180]}")
                         except Exception as exc:
                             print(
                                 f"Incoming Telegram message bridge failed: "

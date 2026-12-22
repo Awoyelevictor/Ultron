@@ -335,7 +335,7 @@ const server = http.createServer(async (req, res) => {
       if (["add", "remove"].includes(decision.friend_action)) {
         updateFriendshipDecision(senderId, displayName, username, chatId, decision.friend_action, decision.friend_reason, decision.do_not_contact).catch(error => console.error("Friendship decision save failed:", error.message));
       }
-      if (decision.memory_fact && chatType === "group") {
+      if (decision.memory_fact && !isOwnerPrivateChat) {
         saveRelationshipMemory(chatId, senderId, displayName, username, decision.memory_fact).catch(error => console.error("Relationship memory save failed:", error.message));
       }
       if (chatType === "group") {
@@ -809,7 +809,7 @@ async function touchFriendProfile(chatId, telegramUserId, displayName, username,
   await supabaseRequest("ultron_friends?on_conflict=owner_id,telegram_user_id", {
     method: "POST",
     headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_message_at: now, last_chat_id: String(chatId), interaction_count: previousCount + 1, updated_at: now, ...(chatType === "private" ? { can_initiate: true } : {}) })
+    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_message_at: now, last_chat_id: String(chatId), interaction_count: previousCount + 1, updated_at: now })
   });
 }
 

@@ -341,8 +341,10 @@ async def lifespan(app: FastAPI):
                                                     return
                                                 await event.respond("Invited @" + (getattr(target_user, "username", None) or invite_username.lstrip("@")) + " to the group.")
                                             except Exception as invite_error:
-                                                print(f"Telegram group invite failed: {type(invite_error).__name__}: {str(invite_error)[:180]}")
-                                                await event.respond("Telegram could not add that user. They may have privacy restrictions, the username may be invalid, or I may lack invite permission.")
+                                                error_type = type(invite_error).__name__
+                                                error_detail = " ".join(str(invite_error).split())[:180]
+                                                print(f"Telegram group invite failed: {error_type}: {error_detail}")
+                                                await event.respond("Telegram invite failed (" + error_type + "). " + (error_detail or "Telegram returned no additional details.") + " Check the exact username and my invite permission.")
                                             return
 
                                         if not event.is_reply:

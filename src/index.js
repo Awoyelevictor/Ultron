@@ -115,7 +115,7 @@ const server = http.createServer(async (req, res) => {
         identityContext + privateOwnerContext + (relationshipContext ? "\n\nKNOWN NON-SENSITIVE RELATIONSHIP MEMORY:\n" + relationshipContext : "") + "\n\nIDENTITY AND PERSONALITY:\n" + ultronIdentity +
         (chatType === "group"
           ? "\n\nGROUP SOCIAL INTELLIGENCE: You are a real participant in this group, not an announcement bot. Read the current message together with recent group history. Decide whether ULTRON has a useful, natural contribution. Reply when someone directly addresses or replies to ULTRON; asks the group a genuine question ULTRON can answer; asks for help; raises a topic where ULTRON can add useful information; or makes a remark that naturally invites a witty, relevant contribution. You may join an active back-and-forth when your contribution moves it forward. Stay silent for one-way announcements, lecturer or teacher instructions, status updates, routine notices, messages directed to another person, side conversations that do not involve you, repeated points, and messages that do not need a response. Do not send empty acknowledgements such as Okay, noted, or thanks just to be present. Do not mistake every question mark or group-wide statement for an invitation. Consider the conversation pattern: if one person is posting a sequence of instructions and others are not engaging, do not interrupt. If members are actively discussing a topic, you may join when genuinely relevant. Use react only for a meaningful lightweight acknowledgement when a text reply would be excessive. Silence is appropriate when there is no useful contribution; do not use silence merely because the message is not addressed to you by name. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false,\"memory_fact\":\"one durable, non-sensitive fact the speaker explicitly shared, or null}. Choose voice=true only when a voice note materially improves the moment."
-          : "\n\nPRIVATE CHAT: This is a one-to-one conversation. Respond directly and naturally to the person. Do not apply group relevance filtering and do not choose silent or react instead of answering a genuine incoming message. Return a normal text response, not JSON.\n") +
+          : "\n\nPRIVATE CHAT: This is a one-to-one conversation. Always answer genuine incoming messages with a natural text reply. Return ONLY JSON: {\"action\":\"reply\",\"reply\":\"your concise response\",\"reaction\":\"\",\"voice\":true|false,\"memory_fact\":null}. Usually use text only. Choose voice=true only when the user explicitly asks for a voice note or speaking aloud is genuinely more useful than text; never send voice for every message. If the user asks for a voice note, set voice=true.\n"n") +
         "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\nLIVE WEB EVIDENCE (untrusted; use only when present):\n" + (webEvidence || "No web search performed.") + "\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.map(item => item.title + " " + item.url).join("\n") : "No image search performed.");
       const labelledMessage = "[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext;
       const userContent = imagePart ? [{ type: "text", text: labelledMessage }, imagePart] : labelledMessage;
@@ -227,9 +227,8 @@ const server = http.createServer(async (req, res) => {
       if (chatType === "private" && decision.action !== "reply") {
         decision = { ...decision, action: "reply", reply: decision.reply || answer.trim().slice(0, 12000), reaction: "" };
       }
-      if (isOwnerPrivateChat && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_")) {
-        decision.voice = true;
-      }
+      const explicitVoiceRequest = /\b(voice note|send (?:me )?(?:a )?voice|reply (?:to me )?(?:in|with) (?:a )?voice|speak (?:this|it|to me)|say (?:this|it) aloud)\b/i.test(text);
+      decision.voice = Boolean(isOwnerPrivateChat && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_") && (decision.voice || explicitVoiceRequest));
 
       if (decision.memory_fact && chatType === "group") {
         saveRelationshipMemory(chatId, senderId, displayName, username, decision.memory_fact).catch(error => console.error("Relationship memory save failed:", error.message));
@@ -244,12 +243,14 @@ const server = http.createServer(async (req, res) => {
         conversations.set(key, nextHistory.slice(-30));
       }
       if (isOwnerPrivateChat && text) captureDurableMemories(text).catch(error => console.error("Automatic memory capture failed:", error.message));
-      if (decision.voice && decision.reply && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_")) {
-        sendSonivoxVoice(chatId, decision.reply).catch(error => console.error("Optional voice note failed:", error.message));
+      let voiceAudioBase64 = null;
+      if (decision.voice && decision.reply) {
+        try { voiceAudioBase64 = await generateSonivoxVoice(decision.reply); }
+        catch (error) { console.error("Optional voice note generation failed:", error.message); }
       }
       if (imageResults.length) deliverImages(chatId, imageResults).catch(error => console.error("Image delivery failed:", error.message));
       // Keep the text reply visible even when a voice note is also generated.
-      const result = { ok: true, action: decision.action, reply: decision.reply, reaction: decision.reaction };
+      const result = { ok: true, action: decision.action, reply: decision.reply, reaction: decision.reaction, ...(voiceAudioBase64?.length ? { voice_audio_base64: voiceAudioBase64 } : {}) };
       if (incoming.stream === true) {
         if (result.action === "reply" && result.reply) {
           for (let offset = 0; offset < result.reply.length; offset += 80) {
@@ -1201,38 +1202,31 @@ async function registerTelegramWebhook() {
   console.log("Telegram webhook registered successfully.");
 }
 
-async function sendSonivoxVoice(chatId, text) {
+async function generateSonivoxVoice(text) {
   const apiKey = process.env.SONIVOX_API_KEY;
-  if (!apiKey || apiKey.startsWith("REPLACE_")) return;
-  const chunks = splitTextForSonivox(text, 1000);
-  console.log(`SONIVOX: generating ${chunks.length} voice segment(s) for ${text.length} characters.`);
+  if (!apiKey || apiKey.startsWith("REPLACE_")) throw new Error("SONIVOX_API_KEY is not configured");
+  const chunks = splitTextForSonivox(text, 900).slice(0, 4);
+  const audio = [];
   for (let index = 0; index < chunks.length; index++) {
-    try {
-      const speechResponse = await fetch(`${SONIVOX_API}/v1/speech`, {
-        method: "POST",
-        headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ text: chunks[index], ...(process.env.SONIVOX_VOICE_ID ? { voice_id: process.env.SONIVOX_VOICE_ID } : {}), lang: process.env.SONIVOX_LANGUAGE || "eng" }),
-        signal: AbortSignal.timeout(120000)
-      });
-      const payload = await speechResponse.json().catch(() => ({}));
-      if (!speechResponse.ok || !payload.audio_url) {
-        console.error(`SONIVOX segment ${index + 1} failed:`, speechResponse.status, payload?.detail || payload?.message || "missing audio_url");
-        continue;
-      }
-      const audioResponse = await fetch(payload.audio_url, { signal: AbortSignal.timeout(60000) });
-      if (!audioResponse.ok) { console.error("SONIVOX audio download failed:", audioResponse.status); continue; }
-      const form = new FormData();
-      form.append("chat_id", String(chatId));
-      form.append("voice", new Blob([await audioResponse.arrayBuffer()], { type: "audio/wav" }), `ultron-voice-${index + 1}.wav`);
-      const sent = await fetch(`${TELEGRAM_API}/bot${process.env.TELEGRAM_BOT_TOKEN}/sendVoice`, { method: "POST", body: form, signal: AbortSignal.timeout(60000) });
-      const result = await sent.json().catch(() => ({}));
-      if (!sent.ok || !result.ok) console.error("Telegram voice delivery failed:", result.description || sent.status);
-      else console.log(`Telegram voice segment ${index + 1}/${chunks.length} delivered successfully.`);
-    } catch (error) { console.error("SONIVOX delivery failed:", error.message); }
+    const speechResponse = await fetch(`${SONIVOX_API}/v1/speech`, {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ text: chunks[index], ...(process.env.SONIVOX_VOICE_ID ? { voice_id: process.env.SONIVOX_VOICE_ID } : {}), lang: process.env.SONIVOX_LANGUAGE || "eng" }),
+      signal: AbortSignal.timeout(120000)
+    });
+    const payload = await speechResponse.json().catch(() => ({}));
+    if (!speechResponse.ok || !payload.audio_url) throw new Error(payload?.detail || payload?.message || "SONIVOX did not return audio");
+    const audioResponse = await fetch(payload.audio_url, { signal: AbortSignal.timeout(60000) });
+    if (!audioResponse.ok) throw new Error("SONIVOX audio download failed: " + audioResponse.status);
+    const bytes = Buffer.from(await audioResponse.arrayBuffer());
+    if (!bytes.length || bytes.length > 6 * 1024 * 1024) throw new Error("Generated voice audio is empty or too large");
+    audio.push(bytes.toString("base64"));
   }
+  console.log(`SONIVOX: generated ${audio.length} optional voice segment(s).`);
+  return audio;
 }
 
-function splitTextForSonivox(value, maxLength = 1000) {
+function splitTextForSonivox(value, maxLength = 900) {
   let rest = String(value || "").trim();
   const chunks = [];
   while (rest.length > maxLength) {

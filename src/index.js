@@ -151,7 +151,6 @@ const server = http.createServer(async (req, res) => {
           const detail = await candidate.text().catch(() => "");
           lastProviderError = provider.name + " HTTP " + candidate.status + ": " + detail.slice(0, 500);
           console.error("MTProto AI provider failed:", lastProviderError);
-          if (![408, 409, 425, 429].includes(candidate.status) && candidate.status < 500) break;
         } catch (error) {
           lastProviderError = provider.name + ": " + String(error.message || error);
           console.error("MTProto AI provider unavailable:", lastProviderError);

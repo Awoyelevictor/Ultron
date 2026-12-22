@@ -10,6 +10,7 @@ from telethon.sessions import StringSession
 from pytgcalls import PyTgCalls
 
 pending_outbound_messages = {}
+pending_group_kicks = {}
 
 state = {
     "telegram_session": "not_configured",
@@ -170,12 +171,40 @@ async def lifespan(app: FastAPI):
                                     re.IGNORECASE,
                                 )
                                 invite_username = invite_match.group(1) if invite_match else None
-                                remove_match = re.search(
-                                    r"\\b(?:remove|kick|ban)\\s+(@[A-Za-z0-9_]{5,})\\b",
+                                confirm_kick_match = re.fullmatch(
+                                    r"\s*confirm(?:\s*:\s*|\s+)(?:kick|remove)\s+(@[A-Za-z0-9_]{5,})\s*",
                                     message_text,
                                     re.IGNORECASE,
                                 )
-                                remove_username = remove_match.group(1) if remove_match else None
+                                remove_match = re.search(
+                                    r"\b(?:remove|kick)\s+(@[A-Za-z0-9_]{5,})\b",
+                                    message_text,
+                                    re.IGNORECASE,
+                                )
+                                remove_username = None
+                                pending_kick_key = (chat_id, sender_id)
+                                if confirm_kick_match:
+                                    confirmed_username = confirm_kick_match.group(1)
+                                    pending_kick = pending_group_kicks.get(pending_kick_key)
+                                    if (pending_kick
+                                            and time.time() - pending_kick.get("created_at", 0) <= 300
+                                            and pending_kick.get("username", "").casefold() == confirmed_username.casefold()):
+                                        remove_username = confirmed_username
+                                        pending_group_kicks.pop(pending_kick_key, None)
+                                    else:
+                                        pending_group_kicks.pop(pending_kick_key, None)
+                                        await event.respond("No pending kick for that username. Ask me to kick them first.")
+                                        return
+                                elif remove_match:
+                                    remove_username = remove_match.group(1)
+                                    pending_group_kicks[pending_kick_key] = {
+                                        "username": remove_username,
+                                        "created_at": time.time(),
+                                    }
+                                    await event.respond(
+                                        "You sure you want me to kick " + remove_username + "? Reply: Confirm kick " + remove_username
+                                    )
+                                    return
 
                                 # Answer natural-language admin-status questions from Telegram itself,
                                 # not from the language model's guess.

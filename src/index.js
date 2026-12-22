@@ -12,6 +12,70 @@ const COMMONS_API = "https://commons.wikimedia.org/w/api.php";
 // Fixed model on Groq's Free plan. No paid provider fallback is configured.
 const MODEL = "qwen/qwen3.8-27b";
 const MAX_BODY_BYTES = 1024 * 1024;
+
+// Shared OpenAI-compatible provider failover for every text-generation task.
+// A 429/quota response cools that provider down so the next request skips it.
+const providerCooldowns = new Map();
+const AI_PROVIDERS = [
+  { name: "Gemini", key: () => process.env.GEMINI_API_KEY, url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: () => process.env.GEMINI_MODEL || "gemini-2.5-flash-lite" },
+  { name: "Grok", key: () => process.env.GROK_API_KEY, url: "https://api.x.ai/v1/chat/completions", model: () => process.env.GROK_MODEL || "grok-3-mini" },
+  { name: "Kimi", key: () => process.env.KIMI_API_KEY, url: "https://api.moonshot.ai/v1/chat/completions", model: () => process.env.KIMI_MODEL || "kimi-k2.5" },
+  { name: "OpenRouter", key: () => process.env.OPENROUTER_API_KEY, url: "https://openrouter.ai/api/v1/chat/completions", model: () => process.env.OPENROUTER_MODEL || "openrouter/free" }
+];
+function hasAIProvider() {
+  return AI_PROVIDERS.some(provider => {
+    const key = provider.key();
+    return key && !key.startsWith("REPLACE_");
+  });
+}
+async function fetchChatWithFallback(init = {}) {
+  const requestBody = typeof init.body === "string" ? JSON.parse(init.body) : (init.body || {});
+  const errors = [];
+  const now = Date.now();
+  const available = AI_PROVIDERS.filter(provider => {
+    const key = provider.key();
+    return key && !key.startsWith("REPLACE_") && (providerCooldowns.get(provider.name) || 0) <= now;
+  });
+  for (const provider of available) {
+    const key = provider.key();
+    try {
+      const response = await fetch(provider.url, {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + key,
+          "Content-Type": "application/json",
+          ...(provider.name === "OpenRouter" ? {
+            "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com",
+            "X-Title": "ULTRON"
+          } : {})
+        },
+        body: JSON.stringify({ ...requestBody, model: provider.model(), stream: false }),
+        signal: init.signal || AbortSignal.timeout(90000)
+      });
+      const raw = await response.text();
+      if (response.ok) {
+        let payload;
+        try { payload = JSON.parse(raw); } catch { throw new Error(provider.name + " returned invalid JSON"); }
+        const answer = payload?.choices?.[0]?.message?.content;
+        if (typeof answer !== "string" || !answer.trim()) {
+          errors.push(provider.name + " returned an empty response");
+          continue;
+        }
+        providerCooldowns.delete(provider.name);
+        console.log("AI provider selected:", provider.name);
+        return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (response.status === 429) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
+      errors.push(provider.name + " HTTP " + response.status + ": " + raw.slice(0, 180));
+      console.error("AI provider failed; trying next provider:", provider.name, response.status);
+    } catch (error) {
+      errors.push(provider.name + ": " + String(error.message || error).slice(0, 180));
+      console.error("AI provider unavailable; trying next provider:", provider.name, String(error.message || error).slice(0, 120));
+    }
+  }
+  const configured = AI_PROVIDERS.filter(p => p.key() && !p.key().startsWith("REPLACE_"));
+  throw new Error("All configured AI providers failed. " + (errors.join(" | ") || "All configured providers are cooling down.") + (configured.length ? " Configured: " + configured.map(p => p.name).join(", ") : ""));
+}
 const conversations = new Map();
 const voicePreferences = new Map();
 const ownerMemory = await readFile(new URL("./memory.md", import.meta.url), "utf8").catch(error => { console.error("Owner memory could not be loaded:", error.message); return ""; });
@@ -23,12 +87,12 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/") {
     return json(res, 200, {
       name: "ULTRON", status: "online", version: "0.3.0", platform: "Render",
-      aiConfigured: Boolean(process.env.GROQ_API_KEY),
-      aiProvider: "Groq", aiModel: MODEL, paidFallbackEnabled: false,
+      aiConfigured: hasAIProvider(),
+      aiProvider: "automatic-failover", aiModel: "provider-selected-per-request", paidFallbackEnabled: true,
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.OWNER_TELEGRAM_ID),
       webSearchConfigured: Boolean(process.env.TAVILY_API_KEY && !process.env.TAVILY_API_KEY.startsWith("REPLACE_")),
       imageSearchConfigured: true,
-      imageAnalysisConfigured: Boolean(process.env.GROQ_API_KEY)
+      imageAnalysisConfigured: hasAIProvider()
     });
   }
 
@@ -46,7 +110,7 @@ const server = http.createServer(async (req, res) => {
     const attachment = incoming.attachment && typeof incoming.attachment === "object" ? incoming.attachment : null;
     if (!senderId || !chatId || !["private", "group"].includes(chatType)) return json(res, 400, { error: "Invalid Telegram sender or chat metadata." });
     if ((!text && !attachment) || text.length > 12000) return json(res, 400, { error: "Message is empty or too long." });
-    const hasMtprotoAI = ["GEMINI_API_KEY", "GROK_API_KEY", "KIMI_API_KEY", "OPENROUTER_API_KEY"].some(name => Boolean(process.env[name]));
+    const hasMtprotoAI = hasAIProvider();
     if (!hasMtprotoAI) return json(res, 503, { error: "No AI provider key is configured for ULTRON's Telegram account." });
 
     const sender = incoming.sender && typeof incoming.sender === "object" ? incoming.sender : {};
@@ -385,8 +449,8 @@ const server = http.createServer(async (req, res) => {
     catch (error) { console.error("Reminder creation failed:", error.message); await sendTelegram(message.chat.id, "I could not save that reminder. Make sure Supabase storage is configured, then try again."); }
     return json(res, 200, { ok: true });
   }
-  if (!process.env.GROQ_API_KEY) {
-    await sendTelegram(message.chat.id, "ULTRON is deployed, but its AI key has not been configured.");
+  if (!hasAIProvider()) {
+    await sendTelegram(message.chat.id, "ULTRON is deployed, but no supported AI provider key is configured.");
     return json(res, 200, { ok: true });
   }
 
@@ -437,7 +501,7 @@ const server = http.createServer(async (req, res) => {
       { role: "user", content: "[" + telegramSpeaker + "] " + text }
     ];
 
-    const response = await fetch(GROQ_API, {
+    const response = await fetchChatWithFallback({
       method: "POST",
       headers: {
         "Authorization": `Bearer ${process.env.GROQ_API_KEY}`,
@@ -500,7 +564,7 @@ let proactiveCheckinRunning = false;
 
 async function runProactiveCheckins() {
   if (proactiveCheckinRunning || !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      !process.env.GROQ_API_KEY || !process.env.OWNER_TELEGRAM_ID || !process.env.TELEGRAM_BOT_TOKEN) return;
+      !hasAIProvider() || !process.env.OWNER_TELEGRAM_ID || !process.env.TELEGRAM_BOT_TOKEN) return;
   proactiveCheckinRunning = true;
   try {
     const ownerId = String(process.env.OWNER_TELEGRAM_ID);
@@ -522,7 +586,7 @@ async function runProactiveCheckins() {
     const recent = (conversations.get(String(setting.chat_id)) || []).slice(-6)
       .map(item => (item.role === "assistant" ? "ULTRON: " : "Victor: ") + String(item.content || "").slice(0, 500))
       .join("\n");
-    const response = await fetch(GROQ_API, {
+    const response = await fetchChatWithFallback({
       method: "POST",
       headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Proactive Check-in" },
       body: JSON.stringify({
@@ -604,10 +668,10 @@ async function upsertUltronSettings(telegramUserId, chatId, proactiveEnabled) {
 }
 
 async function createReminderFromText(telegramUserId, chatId, userText) {
-  if (!process.env.GROQ_API_KEY) throw new Error("GROQ_API_KEY is not configured");
+  if (!hasAIProvider()) throw new Error("No AI provider key is configured");
   const now = new Date();
   const localNow = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lagos", dateStyle: "full", timeStyle: "long", hourCycle: "h23" }).format(now);
-  const response = await fetch(GROQ_API, {
+  const response = await fetchChatWithFallback({
     method: "POST",
     headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Reminder Parser" },
     body: JSON.stringify({
@@ -720,7 +784,7 @@ async function consolidateGroupMemory(chatId) {
   const people = await supabaseRequest("ultron_relationship_memories?" + peopleQuery.toString());
   if (!people.length) return;
   const facts = people.map(p => p.display_name + (p.username ? " (@" + p.username + ")" : "") + ": " + p.memory_summary).join("\n").slice(0,12000);
-  const response = await fetch(GROQ_API, {
+  const response = await fetchChatWithFallback({
     method: "POST",
     headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Monthly Memory Consolidation" },
     body: JSON.stringify({ model: MODEL, temperature: 0, max_tokens: 500, messages: [
@@ -785,9 +849,9 @@ async function savePersistentMemory(content, memoryType = "profile", source = "a
 }
 
 async function captureDurableMemories(userText) {
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.GROQ_API_KEY) return;
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !hasAIProvider()) return;
   if (/^\/(start|help|reset|voice_on|voice_off|memory|remember|search|images?)\b/i.test(userText)) return;
-  const response = await fetch(GROQ_API, {
+  const response = await fetchChatWithFallback({
     method: "POST",
     headers: {
       "Authorization": "Bearer " + process.env.GROQ_API_KEY,
@@ -818,7 +882,7 @@ async function captureDurableMemories(userText) {
 
 async function classifyResearchIntent(userText, history) {
   try {
-    const response = await fetch(GROQ_API, {
+    const response = await fetchChatWithFallback({
       method: "POST",
       headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Tool Router" },
       body: JSON.stringify({
@@ -1089,7 +1153,7 @@ async function createAndSendDocument(chatId, userRequest, request) {
     : format === "pptx"
     ? 'Return JSON only: {"filename":"short-name","title":"Presentation title","slides":[{"title":"Slide title","bullets":["point one","point two"],"notes":"optional speaker notes"}]}.'
     : 'Return JSON only: {"filename":"short-name","title":"Document title","sections":[{"heading":"Section heading","paragraphs":["paragraph"],"bullets":["bullet"]}]}.';
-  const response = await fetch(GROQ_API, {
+  const response = await fetchChatWithFallback({
     method: "POST",
     headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Document Creator" },
     body: JSON.stringify({

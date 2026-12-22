@@ -2,8 +2,11 @@ name: Keep ULTRON Telegram Gateway Awake
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "7,17,27,37,47,57 * * * *"
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/keep-gateway-awake.yml"
 
 permissions:
   contents: read
@@ -11,10 +14,15 @@ permissions:
 jobs:
   ping-gateway:
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 2
     steps:
-      - name: Ping gateway health endpoint
+      - name: Wake and check gateway health
         run: |
           curl --fail --silent --show-error \
             --retry 2 --retry-delay 5 --max-time 25 \
             https://ultron-voice-gateway.onrender.com/health
+          echo
+          echo "Telegram gateway status:"
+          curl --fail --silent --show-error --max-time 25 \
+            https://ultron-voice-gateway.onrender.com/status
+          echo

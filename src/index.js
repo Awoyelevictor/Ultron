@@ -294,8 +294,15 @@ const server = http.createServer(async (req, res) => {
           if (decision.action === "react" && !decision.reaction) decision.action = "silent";
         } catch {
           if (chatType === "group") {
-            console.error("ULTRON group decision was invalid JSON; staying silent rather than spamming.");
-            decision = { action: "silent", reply: "", reaction: "", voice: false, memory_fact: null };
+            const fallbackReply = answer
+              .replace(/^\x60\x60\x60(?:json)?\s*/i, "")
+              .replace(/\s*\x60\x60\x60$/, "")
+              .trim()
+              .slice(0, 12000);
+            console.error("ULTRON group decision was invalid JSON; using a plain-text fallback reply.");
+            decision = fallbackReply
+              ? { action: "reply", reply: fallbackReply, reaction: "", voice: false, memory_fact: null }
+              : { action: "silent", reply: "", reaction: "", voice: false, memory_fact: null };
           } else {
             console.error("ULTRON private decision was not valid JSON; preserving the plain-text reply.");
             decision = { action: "reply", reply: answer.trim().slice(0, 12000), reaction: "", voice: false, memory_fact: null };

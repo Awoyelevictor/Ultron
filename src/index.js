@@ -66,6 +66,7 @@ async function fetchChatWithFallback(init = {}) {
         return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       if (response.status === 429) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
+      else if (response.status === 401 || response.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
       errors.push(provider.name + " HTTP " + response.status + ": " + raw.slice(0, 180));
       console.error("AI provider failed; trying next provider:", provider.name, response.status);
     } catch (error) {
@@ -196,6 +197,11 @@ const server = http.createServer(async (req, res) => {
       let activeProvider = "";
       let lastProviderError = "";
       for (const provider of mtprotoProviders) {
+        const cooldownUntil = providerCooldowns.get(provider.name) || 0;
+        if (cooldownUntil > Date.now()) {
+          console.log("Skipping unavailable MTProto provider during cooldown:", provider.name);
+          continue;
+        }
         try {
           const candidate = await fetch(provider.url, {
             method: "POST",
@@ -208,11 +214,14 @@ const server = http.createServer(async (req, res) => {
             signal: AbortSignal.timeout(120000)
           });
           if (candidate.ok) {
+            providerCooldowns.delete(provider.name);
             response = candidate;
             activeProvider = provider.name;
             break;
           }
           const detail = await candidate.text().catch(() => "");
+          if (candidate.status === 429) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
+          else if (candidate.status === 401 || candidate.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
           lastProviderError = provider.name + " HTTP " + candidate.status + ": " + detail.slice(0, 500);
           console.error("MTProto AI provider failed:", lastProviderError);
         } catch (error) {
@@ -257,6 +266,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (!response?.ok || typeof answer !== "string" || !answer.trim()) {
         if (incoming.stream === true) {
+          if (res.headersSent) return res.end();
           res.writeHead(502, { "content-type": "application/json" });
           return res.end(JSON.stringify({ error: "ULTRON brain could not generate a reply." }));
         }

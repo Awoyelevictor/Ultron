@@ -170,6 +170,12 @@ async def lifespan(app: FastAPI):
                                     re.IGNORECASE,
                                 )
                                 invite_username = invite_match.group(1) if invite_match else None
+                                remove_match = re.search(
+                                    r"\\b(?:remove|kick|ban)\\s+(@[A-Za-z0-9_]{5,})\\b",
+                                    message_text,
+                                    re.IGNORECASE,
+                                )
+                                remove_username = remove_match.group(1) if remove_match else None
 
                                 # Answer natural-language admin-status questions from Telegram itself,
                                 # not from the language model's guess.
@@ -189,16 +195,22 @@ async def lifespan(app: FastAPI):
                                     me_rights = getattr(me_permissions, "admin_rights", None)
                                     actor_invite = bool(getattr(actor_rights, "invite_users", False) or getattr(actor_permissions, "is_creator", False))
                                     me_invite = bool(getattr(me_rights, "invite_users", False) or getattr(me_permissions, "is_creator", False))
+                                    actor_ban = bool(getattr(actor_rights, "ban_users", False) or getattr(actor_permissions, "is_creator", False))
+                                    me_ban = bool(getattr(me_rights, "ban_users", False) or getattr(me_permissions, "is_creator", False))
                                     await event.respond(
                                         ("Yes, I have Telegram admin status." if me_admin else "No, I do not currently have Telegram admin status.")
                                         + (" I can invite members." if me_invite else " I do not currently have invite-member permission.")
+                                        + (" I can remove members." if me_ban else " I do not currently have ban/remove-member permission.")
                                         + (" You also have admin status." if actor_admin else " You do not currently have admin status.")
                                         + (" You have invite-member permission." if actor_invite else " You do not currently have invite-member permission.")
+                                        + (" You have ban/remove-member permission." if actor_ban else " You do not currently have ban/remove-member permission.")
                                     )
                                     return
 
                                 if invite_username:
                                     action = "invite"
+                                elif remove_username:
+                                    action = "remove"
                                 elif any(term in normalized for term in (
                                     "remove this person", "remove this user", "kick this person",
                                     "kick this user", "remove him", "remove her", "kick him",
@@ -347,11 +359,19 @@ async def lifespan(app: FastAPI):
                                                 await event.respond("Telegram invite failed (" + error_type + "). " + (error_detail or "Telegram returned no additional details.") + " Check the exact username and my invite permission.")
                                             return
 
-                                        if not event.is_reply:
-                                            await event.respond("Reply to the member or message you mean, then tell me naturally what to do.")
-                                            return
-
-                                        target_message = await event.get_reply_message()
+                                        target_message = None
+                                        if action == "remove" and remove_username:
+                                            try:
+                                                target_user = await telegram_client.get_entity(remove_username)
+                                            except Exception as target_lookup_error:
+                                                print(f"Removal target lookup failed: {type(target_lookup_error).__name__}: {str(target_lookup_error)[:160]}")
+                                                await event.respond("I couldn't find " + remove_username + " on Telegram. Check the exact username.")
+                                                return
+                                        else:
+                                            if not event.is_reply:
+                                                await event.respond("Reply to the member or message you mean, or use: Remove @username.")
+                                                return
+                                            target_message = await event.get_reply_message()
                                         if action == "delete":
                                             await telegram_client.delete_messages(chat, [target_message.id])
                                             await event.respond("Message deleted.")
@@ -359,7 +379,8 @@ async def lifespan(app: FastAPI):
                                             await telegram_client.pin_message(chat, target_message, notify=False)
                                             await event.respond("Pinned.")
                                         elif action == "remove":
-                                            target_user = await target_message.get_sender()
+                                            if target_message is not None:
+                                                target_user = await target_message.get_sender()
                                             if not target_user or getattr(target_user, "bot", False):
                                                 await event.respond("I couldn't identify a removable member from that reply.")
                                                 return

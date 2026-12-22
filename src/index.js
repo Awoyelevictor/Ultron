@@ -920,23 +920,45 @@ function inspectExecutable(bytes) {
 }
 
 async function transcribeTelegramAudio(bytes, format) {
-  if (!process.env.GROQ_API_KEY) throw new Error("GROQ_API_KEY is not configured");
-  const form = new FormData();
-  const extension = String(format || "ogg").replace(/[^a-z0-9]/gi, "").slice(0, 8) || "ogg";
-  form.append("file", new Blob([bytes]), "telegram-voice." + extension);
-  form.append("model", "whisper-large-v3-turbo");
-  form.append("response_format", "json");
-  const response = await fetch(GROQ_AUDIO_API, {
+  const groqKey = process.env.GROQ_API_KEY;
+  if (groqKey && !groqKey.startsWith("REPLACE_")) {
+    const form = new FormData();
+    const extension = String(format || "ogg").replace(/[^a-z0-9]/gi, "").slice(0, 8) || "ogg";
+    form.append("file", new Blob([bytes]), "telegram-voice." + extension);
+    form.append("model", "whisper-large-v3-turbo");
+    form.append("response_format", "json");
+    const response = await fetch(GROQ_AUDIO_API, {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + groqKey },
+      body: form,
+      signal: AbortSignal.timeout(65000)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || typeof payload.text !== "string" || !payload.text.trim()) {
+      throw new Error("Audio transcription failed: " + (payload?.error?.message || response.status));
+    }
+    return payload.text.trim();
+  }
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.startsWith("REPLACE_")) throw new Error("No speech transcription provider is configured");
+  const mimeTypes = { mp3:"audio/mpeg", m4a:"audio/mp4", ogg:"audio/ogg", oga:"audio/ogg", opus:"audio/ogg", wav:"audio/wav", flac:"audio/flac", aac:"audio/aac", webm:"audio/webm" };
+  const mimeType = mimeTypes[String(format || "ogg").toLowerCase()] || "audio/ogg";
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=" + encodeURIComponent(apiKey), {
     method: "POST",
-    headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY },
-    body: form,
-    signal: AbortSignal.timeout(65000)
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [
+        { text: "Transcribe the attached audio verbatim. Return only the words spoken, in the original language. Do not translate, summarize, add speaker labels, or answer questions in the recording. If no speech is audible, say [no speech detected]." },
+        { inline_data: { mime_type: mimeType, data: Buffer.from(bytes).toString("base64") } }
+      ] }],
+      generationConfig: { temperature: 0.1, maxOutputTokens: 2500 }
+    }),
+    signal: AbortSignal.timeout(90000)
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok || typeof payload.text !== "string" || !payload.text.trim()) {
-    throw new Error("Audio transcription failed: " + (payload?.error?.message || response.status));
-  }
-  return payload.text.trim();
+  const transcript = payload?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("\n").trim();
+  if (!response.ok || !transcript) throw new Error(payload?.error?.message || "Gemini audio transcription failed (HTTP " + response.status + ")");
+  return transcript.slice(0, 12000);
 }
 
 async function extractTelegramAttachment(bytes, filename, mimeType, depth = 0) {

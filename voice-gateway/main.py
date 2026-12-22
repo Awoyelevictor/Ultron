@@ -189,7 +189,7 @@ async def lifespan(app: FastAPI):
                                     and time.time() - pending_kick.get("created_at", 0) <= 300
                                 )
                                 affirmative = bool(re.fullmatch(
-                                    r"(?:yes|yeah|yep|yup|sure|do it|go ahead|please do|kick him|kick her|confirm)(?: bro| man| please)?[.! ]*",
+                                    r"(?:yes|yeah|yep|yup|sure|do it|just do|just do it|go ahead|go on|please do|do am|abeg do am|make it happen|handle it|proceed|kick him|kick her|confirm)(?: bro| man| please| abeg)?[.! ]*",
                                     normalized,
                                     re.IGNORECASE,
                                 ))

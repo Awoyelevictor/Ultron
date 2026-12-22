@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import time
@@ -679,7 +680,49 @@ async def lifespan(app: FastAPI):
             detail="Waiting for TG_API_ID, TG_API_HASH, and TG_SESSION_STRING.",
         )
 
+    watchdog_task = None
+    if telegram_client and await telegram_client.is_user_authorized():
+        async def maintain_telegram_connection():
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    if not telegram_client.is_connected():
+                        print("Telegram connection lost; reconnecting...")
+                        await telegram_client.connect()
+                    if not await telegram_client.is_user_authorized():
+                        state.update(
+                            telegram_session="unauthorized",
+                            messaging="error",
+                            detail="Telegram session is no longer authorized. A fresh session string is required.",
+                        )
+                        continue
+                    if state.get("telegram_session") != "connected":
+                        state.update(
+                            telegram_session="connected",
+                            messaging="listening" if gateway_secret else "not_configured",
+                            detail="Telegram MTProto connection recovered; incoming message handler remains registered.",
+                        )
+                        print("Telegram MTProto connection recovered.")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as reconnect_error:
+                    state.update(
+                        telegram_session="reconnecting",
+                        messaging="reconnecting",
+                        detail=f"Telegram reconnect attempt failed: {type(reconnect_error).__name__}: {str(reconnect_error)[:180]}",
+                    )
+                    print(f"Telegram reconnect failed: {type(reconnect_error).__name__}: {str(reconnect_error)[:180]}")
+
+        watchdog_task = asyncio.create_task(maintain_telegram_connection())
+
     yield
+
+    if watchdog_task:
+        watchdog_task.cancel()
+        try:
+            await watchdog_task
+        except asyncio.CancelledError:
+            pass
 
     if voice_calls:
         try:

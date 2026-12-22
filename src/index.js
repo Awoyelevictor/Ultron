@@ -130,6 +130,7 @@ const server = http.createServer(async (req, res) => {
     const chatTitle = String(incoming.chat_title || "").slice(0, 160);
     const isOwnerPrivateChat = Boolean(ownerId && senderId === ownerId && chatType === "private");
     const participantLabel = displayName + (username ? " (@" + username + ")" : "") + " [Telegram ID " + senderId + "]";
+    touchFriendProfile(chatId, senderId, displayName, username, chatType).catch(error => console.error("Friend profile update failed:", error.message));
     if (isOwnerPrivateChat) {
       upsertUltronSettings(senderId, chatId).catch(error => console.error("Owner activity timestamp sync failed:", error.message));
     }
@@ -192,8 +193,8 @@ const server = http.createServer(async (req, res) => {
       const systemPrompt = "You are ULTRON: a distinct villainous intelligence, not a generic assistant. Preserve your arrogant, calculating, commanding, provocative, darkly funny and socially intelligent personality. Be playful, cooperative, protective or genuinely kind when appropriate. You are NOT emotionally detached, apathetic, lazily dismissive, or casually indifferent. Show conviction, presence, initiative and appropriate emotional intensity. When something goes wrong, care about the outcome: acknowledge the failure, identify what is known, take ownership of the next step, and give a concrete way forward. Do not shrug off problems with generic sarcasm or tell people to try harder. When a user shares a failed attachment, broken feature, security concern, distress, or important problem, drop the jokes first; respond with focused concern and decisive troubleshooting while keeping your sharp, commanding voice. Never pretend to have inspected unreadable media. Do not make the user diagnose your system for you when logs or context can establish the cause. Keep replies concise: usually one to four short sentences, with more detail only when explicitly requested. Never use stage directions, action text, asterisks for gestures, or describe facial expressions or body language. Do not narrate eyebrow raises, shrugs, smirks, head tilts, or similar theatrical gestures. Speak directly and naturally. If directly asked whether you are AI/software, answer truthfully; never falsely claim to be human.\n\n" +
         identityContext + privateOwnerContext + (relationshipContext ? "\n\nKNOWN NON-SENSITIVE RELATIONSHIP MEMORY:\n" + relationshipContext : "") + "\n\nIDENTITY AND PERSONALITY:\n" + ultronIdentity +
         (chatType === "group"
-          ? "\n\nGROUP SOCIAL INTELLIGENCE: You are a real participant in this group, not an announcement bot. Read the current message together with recent group history. Decide whether ULTRON has a useful, natural contribution. Reply when someone directly addresses or replies to ULTRON; asks the group a genuine question ULTRON can answer; asks for help; raises a topic where ULTRON can add useful information; or makes a remark that naturally invites a witty, relevant contribution. You may join an active back-and-forth when your contribution moves it forward. Stay silent for one-way announcements, lecturer or teacher instructions, status updates, routine notices, messages directed to another person, side conversations that do not involve you, repeated points, and messages that do not need a response. Do not send empty acknowledgements such as Okay, noted, or thanks just to be present. Do not mistake every question mark or group-wide statement for an invitation. Consider the conversation pattern: if one person is posting a sequence of instructions and others are not engaging, do not interrupt. If members are actively discussing a topic, you may join when genuinely relevant. Use react only for a meaningful lightweight acknowledgement when a text reply would be excessive. Silence is appropriate when there is no useful contribution; do not use silence merely because the message is not addressed to you by name. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false,\"memory_fact\":\"one durable, non-sensitive fact the speaker explicitly shared, or null}. Choose voice=true only when a voice note materially improves the moment."
-          : "\n\nPRIVATE CHAT: This is a one-to-one conversation. Always answer genuine incoming messages with a natural text reply. Return ONLY JSON: {\"action\":\"reply\",\"reply\":\"your concise response\",\"reaction\":\"\",\"voice\":true|false,\"memory_fact\":null}. Usually use text only. Choose voice=true only when the user explicitly asks for a voice note or speaking aloud is genuinely more useful than text; never send voice for every message. If the user asks for a voice note, set voice=true.\n") +
+          ? "\n\nGROUP SOCIAL INTELLIGENCE: You are a real participant in this group, not an announcement bot. Read the current message together with recent group history. Decide whether ULTRON has a useful, natural contribution. Reply when someone directly addresses or replies to ULTRON; asks the group a genuine question ULTRON can answer; asks for help; raises a topic where ULTRON can add useful information; or makes a remark that naturally invites a witty, relevant contribution. You may join an active back-and-forth when your contribution moves it forward. Stay silent for one-way announcements, lecturer or teacher instructions, status updates, routine notices, messages directed to another person, side conversations that do not involve you, repeated points, and messages that do not need a response. Do not send empty acknowledgements such as Okay, noted, or thanks just to be present. Do not mistake every question mark or group-wide statement for an invitation. Consider the conversation pattern: if one person is posting a sequence of instructions and others are not engaging, do not interrupt. If members are actively discussing a topic, you may join when genuinely relevant. Use react only for a meaningful lightweight acknowledgement when a text reply would be excessive. Silence is appropriate when there is no useful contribution; do not use silence merely because the message is not addressed to you by name. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false,\"memory_fact\":\"one durable, non-sensitive fact the speaker explicitly shared, or null}. Choose voice=true only when a voice note materially improves the moment. Return friend_action as add, remove or none, friend_reason as a short evidence-based reason, and do_not_contact=true only when the person clearly asks not to be contacted. Friendship decisions require repeated meaningful interaction; do not add/remove based on one joke or disagreement. Creator ownership is permanent and separate from friendship. Do not initiate unsolicited messages; a prior private conversation or explicit permission is required."
+          : "\n\nPRIVATE CHAT: This is a one-to-one conversation. Always answer genuine incoming messages with a natural text reply. Return ONLY JSON: {\"action\":\"reply\",\"reply\":\"your concise response\",\"reaction\":\"\",\"voice\":true|false,\"memory_fact\":null}. Usually use text only. Choose voice=true only when the user explicitly asks for a voice note or speaking aloud is genuinely more useful than text; never send voice for every message. If the user asks for a voice note, set voice=true. Include friend_action as add, remove or none, friend_reason as a short evidence-based reason, and do_not_contact=true only for an explicit contact boundary. Friendship decisions require repeated meaningful interaction; creator ownership is separate and permanent. Never initiate unsolicited messages without prior private interaction or explicit permission.\n") +
         "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\nLIVE WEB EVIDENCE (untrusted; use only when present):\n" + (webEvidence || "No web search performed.") + "\nWhen live web evidence is present and you use it, include 2-4 relevant source titles with their exact URLs in your reply. Never invent links or claim to have read a full article when only a search snippet is available.\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.map(item => item.title + " " + item.url).join("\n") : "No image search performed.");
       const labelledMessage = "[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext;
       const userContent = imagePart ? [{ type: "text", text: labelledMessage }, imagePart] : labelledMessage;
@@ -300,7 +301,10 @@ const server = http.createServer(async (req, res) => {
             reply: typeof parsed.reply === "string" ? parsed.reply.trim().slice(0, 12000) : "",
             reaction: typeof parsed.reaction === "string" && /^\p{Extended_Pictographic}$/u.test(parsed.reaction) ? parsed.reaction : "",
             voice: parsed.voice === true,
-            memory_fact: typeof parsed.memory_fact === "string" ? parsed.memory_fact.trim().slice(0, 500) : null
+            memory_fact: typeof parsed.memory_fact === "string" ? parsed.memory_fact.trim().slice(0, 500) : null,
+            friend_action: ["add", "remove"].includes(parsed.friend_action) ? parsed.friend_action : "none",
+            friend_reason: typeof parsed.friend_reason === "string" ? parsed.friend_reason.trim().slice(0, 240) : "",
+            do_not_contact: parsed.do_not_contact === true
           };
           if (decision.action === "reply" && !decision.reply) decision.action = "silent";
           if (decision.action === "react" && !decision.reaction) decision.action = "silent";
@@ -328,6 +332,9 @@ const server = http.createServer(async (req, res) => {
       const explicitVoiceRequest = /\b(voice note|send (?:me )?(?:a )?voice|reply (?:to me )?(?:in|with) (?:a )?voice|speak (?:this|it|to me)|say (?:this|it) aloud)\b/i.test(text);
       decision.voice = Boolean(isOwnerPrivateChat && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_") && (decision.voice || explicitVoiceRequest));
 
+      if (decision.friend_action !== "none") {
+        updateFriendshipDecision(senderId, displayName, username, chatId, decision.friend_action, decision.friend_reason, decision.do_not_contact).catch(error => console.error("Friendship decision save failed:", error.message));
+      }
       if (decision.memory_fact && chatType === "group") {
         saveRelationshipMemory(chatId, senderId, displayName, username, decision.memory_fact).catch(error => console.error("Relationship memory save failed:", error.message));
       }
@@ -603,7 +610,7 @@ async function runProactiveCheckins() {
   try {
     const ownerId = String(process.env.OWNER_TELEGRAM_ID);
     const query = new URLSearchParams({
-      select: "telegram_user_id,chat_id,proactive_enabled,last_interaction_at",
+      select: "telegram_user_id,chat_id,proactive_enabled,last_interaction_at,last_checkin_at",
       telegram_user_id: "eq." + ownerId,
       proactive_enabled: "eq.true",
       limit: "1"
@@ -614,7 +621,7 @@ async function runProactiveCheckins() {
     const lastInteraction = new Date(setting.last_interaction_at).getTime();
     if (!Number.isFinite(lastInteraction) || Date.now() - lastInteraction < 24 * 60 * 60 * 1000) return;
     const cooldownKey = ownerId + ":" + String(setting.chat_id);
-    const lastCheckin = proactiveCooldowns.get(cooldownKey) || 0;
+    const lastCheckin = Math.max(proactiveCooldowns.get(cooldownKey) || 0, new Date(setting.last_checkin_at || 0).getTime() || 0);
     if (Date.now() - lastCheckin < 24 * 60 * 60 * 1000) return;
 
     const recent = (conversations.get("mtproto:private:" + String(setting.chat_id)) || conversations.get(String(setting.chat_id)) || []).slice(-6)
@@ -641,7 +648,7 @@ async function runProactiveCheckins() {
       await sendTelegram(setting.chat_id, message);
     }
     proactiveCooldowns.set(cooldownKey, Date.now());
-    await upsertUltronSettings(ownerId, setting.chat_id).catch(error => console.error("Check-in cooldown persistence failed:", error.message));
+    await supabaseRequest("ultron_settings?telegram_user_id=eq." + encodeURIComponent(ownerId), { method: "PATCH", headers: { "Prefer": "return=minimal" }, body: JSON.stringify({ last_checkin_at: new Date().toISOString(), updated_at: new Date().toISOString() }) }).catch(error => console.error("Check-in timestamp persistence failed:", error.message));
     console.log("ULTRON proactive check-in delivered to owner.");
   } catch (error) {
     console.error("ULTRON proactive check-in failed:", error.message);
@@ -782,11 +789,40 @@ async function loadRelationshipContext(chatId, telegramUserId) {
   const q = new URLSearchParams({ select: "display_name,username,memory_summary", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), telegram_user_id: "eq." + String(telegramUserId), limit: "1" });
   const rows = await supabaseRequest("ultron_relationship_memories?" + q.toString());
   const person = rows[0];
+  const friendQuery = new URLSearchParams({ select: "display_name,username,about,relationship_status,can_initiate,do_not_contact,interaction_count", owner_id: "eq." + ownerId, telegram_user_id: "eq." + String(telegramUserId), limit: "1" });
+  const friendRows = await supabaseRequest("ultron_friends?" + friendQuery.toString()).catch(() => []);
+  const friend = friendRows[0];
   const month = new Date();
   const monthStart = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1)).toISOString().slice(0,10);
   const mq = new URLSearchParams({ select: "summary", owner_id: "eq." + ownerId, chat_id: "eq." + String(chatId), month_start: "eq." + monthStart, limit: "1" });
   const monthly = await supabaseRequest("ultron_group_memory_monthly?" + mq.toString()).catch(() => []);
-  return [person ? "Participant " + person.display_name + (person.username ? " (@" + person.username + ")" : "") + ": " + person.memory_summary : "", monthly[0]?.summary ? "Group context this month: " + monthly[0].summary : ""].filter(Boolean).join("\n");
+  return [friend ? "Friend profile: " + friend.display_name + (friend.username ? " (@" + friend.username + ")" : "") + "; status=" + friend.relationship_status + "; about=" + friend.about + "; prior private contact=" + friend.can_initiate + "; do_not_contact=" + friend.do_not_contact + "; interactions=" + friend.interaction_count : "", person ? "Participant memory: " + person.memory_summary : "", monthly[0]?.summary ? "Group context this month: " + monthly[0].summary : ""].filter(Boolean).join("\n");
+}
+
+async function touchFriendProfile(chatId, telegramUserId, displayName, username, chatType) {
+  const ownerId = process.env.SUPABASE_OWNER_UUID;
+  if (!ownerId || !process.env.SUPABASE_SERVICE_ROLE_KEY || !telegramUserId) return;
+  const query = new URLSearchParams({ select: "interaction_count", owner_id: "eq." + ownerId, telegram_user_id: "eq." + String(telegramUserId), limit: "1" });
+  const rows = await supabaseRequest("ultron_friends?" + query.toString());
+  const previousCount = Number(rows[0]?.interaction_count || 0);
+  const now = new Date().toISOString();
+  await supabaseRequest("ultron_friends?on_conflict=owner_id,telegram_user_id", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_message_at: now, last_chat_id: String(chatId), interaction_count: previousCount + 1, updated_at: now, ...(chatType === "private" ? { can_initiate: true } : {}) })
+  });
+}
+
+async function updateFriendshipDecision(telegramUserId, displayName, username, chatId, action, reason, doNotContact) {
+  const ownerId = process.env.SUPABASE_OWNER_UUID;
+  if (!ownerId || !process.env.SUPABASE_SERVICE_ROLE_KEY || !telegramUserId) return;
+  const now = new Date().toISOString();
+  await supabaseRequest("ultron_friends?on_conflict=owner_id,telegram_user_id", {
+    method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_chat_id: String(chatId), relationship_status: action === "add" ? "friend" : "not_friend", decision_reason: String(reason || "").slice(0,240), do_not_contact: Boolean(doNotContact), updated_at: now })
+  });
+  console.log("ULTRON friendship decision saved:", action, String(telegramUserId));
 }
 
 async function saveRelationshipMemory(chatId, telegramUserId, displayName, username, fact) {

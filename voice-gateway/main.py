@@ -326,6 +326,25 @@ async def lifespan(app: FastAPI):
                                     file_info = getattr(event, "file", None)
                                     mime_type = getattr(file_info, "mime_type", None) or "application/octet-stream"
                                     file_name = getattr(file_info, "name", None) or "telegram-attachment"
+                                    document = getattr(event.message, "document", None)
+                                    attributes = getattr(document, "attributes", []) or []
+                                    is_voice_note = bool(getattr(event.message, "voice", False)) or any(
+                                        attr.__class__.__name__ == "DocumentAttributeAudio"
+                                        and bool(getattr(attr, "voice", False))
+                                        for attr in attributes
+                                    )
+                                    if is_voice_note:
+                                        mime_type = "audio/ogg"
+                                        if not file_name or file_name == "telegram-attachment" or "." not in file_name:
+                                            file_name = "telegram-voice.ogg"
+                                    elif mime_type.startswith("audio/") and "." not in file_name:
+                                        audio_extension = {
+                                            "audio/ogg": "ogg", "audio/opus": "opus",
+                                            "audio/mpeg": "mp3", "audio/mp4": "m4a",
+                                            "audio/wav": "wav", "audio/flac": "flac",
+                                            "audio/aac": "aac", "audio/webm": "webm",
+                                        }.get(mime_type, "ogg")
+                                        file_name = "telegram-audio." + audio_extension
                                     file_size = getattr(file_info, "size", None)
                                     if file_size and file_size > 8 * 1024 * 1024:
                                         attachment = {"error": "Attachment exceeds the 8 MB analysis limit.", "name": file_name, "mime_type": mime_type}

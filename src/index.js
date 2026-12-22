@@ -127,7 +127,7 @@ const server = http.createServer(async (req, res) => {
     // Keep every group message, including messages ULTRON chose not to answer.
     // The next decision therefore sees the real conversational pattern.
     if (chatType === "group") {
-      history = [...history, { role: "user", content: "[" + participantLabel + "] " + (text || "[attachment]") }].slice(-30);
+      history = [...history, { role: "user", content: "[" + participantLabel + "] " + (text || "[attachment]") }].slice(-8);
       conversations.set(key, history);
     }
     let attachmentContext = "";
@@ -189,11 +189,11 @@ const server = http.createServer(async (req, res) => {
         ? [...history.slice(0, -1), { role: "user", content: userContent }]
         : [...history, { role: "user", content: userContent }];
       const mtprotoProviders = [
+        { name: "Groq", key: process.env.GROQ_API_KEY, url: GROQ_API, model: process.env.GROQ_MODEL || MODEL },
+        { name: "OpenRouter", key: process.env.OPENROUTER_API_KEY, url: "https://openrouter.ai/api/v1/chat/completions", model: process.env.OPENROUTER_MODEL || "openrouter/free" },
         { name: "Gemini", key: process.env.GEMINI_API_KEY, url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: process.env.GEMINI_MODEL || "gemini-2.5-flash-lite" },
         { name: "Grok", key: process.env.GROK_API_KEY, url: "https://api.x.ai/v1/chat/completions", model: process.env.GROK_MODEL || "grok-3-mini" },
-        { name: "Kimi", key: process.env.KIMI_API_KEY, url: "https://api.moonshot.ai/v1/chat/completions", model: process.env.KIMI_MODEL || "kimi-k2.5" },
-        { name: "Groq", key: process.env.GROQ_API_KEY, url: GROQ_API, model: process.env.GROQ_MODEL || MODEL },
-        { name: "OpenRouter", key: process.env.OPENROUTER_API_KEY, url: "https://openrouter.ai/api/v1/chat/completions", model: process.env.OPENROUTER_MODEL || "openrouter/free" }
+        { name: "Kimi", key: process.env.KIMI_API_KEY, url: "https://api.moonshot.ai/v1/chat/completions", model: process.env.KIMI_MODEL || "kimi-k2.5" }
       ].filter(provider => provider.key && !provider.key.startsWith("REPLACE_"));
       let response = null;
       let activeProvider = "";
@@ -222,7 +222,10 @@ const server = http.createServer(async (req, res) => {
             break;
           }
           const detail = await candidate.text().catch(() => "");
-          if ([429, 500, 502, 503, 504].includes(candidate.status)) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
+          if (candidate.status === 429) {
+            const tokenMinuteLimit = provider.name === "Groq" && /rate_limit_exceeded|tokens per minute|ITPM/i.test(detail);
+            providerCooldowns.set(provider.name, Date.now() + (tokenMinuteLimit ? 10 * 1000 : 60 * 60 * 1000));
+          } else if ([500, 502, 503, 504].includes(candidate.status)) providerCooldowns.set(provider.name, Date.now() + 30 * 1000);
           else if (candidate.status === 401 || candidate.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
           lastProviderError = provider.name + " HTTP " + candidate.status + ": " + detail.slice(0, 500);
           console.error("MTProto AI provider failed:", lastProviderError);

@@ -86,6 +86,15 @@ const ultronIdentity = await readFile(new URL("./personality.md", import.meta.ur
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
+  if (req.method === "GET" && url.pathname === "/health") {
+    return json(res, 200, {
+      ok: true,
+      service: "ultron-brain",
+      aiConfigured: hasAIProvider(),
+      timestamp: new Date().toISOString()
+    });
+  }
+
   if (req.method === "GET" && url.pathname === "/") {
     return json(res, 200, {
       name: "ULTRON", status: "online", version: "0.3.0", platform: "Render",

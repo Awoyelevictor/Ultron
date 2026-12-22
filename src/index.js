@@ -332,7 +332,7 @@ const server = http.createServer(async (req, res) => {
       const explicitVoiceRequest = /\b(voice note|send (?:me )?(?:a )?voice|reply (?:to me )?(?:in|with) (?:a )?voice|speak (?:this|it|to me)|say (?:this|it) aloud)\b/i.test(text);
       decision.voice = Boolean(isOwnerPrivateChat && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_") && (decision.voice || explicitVoiceRequest));
 
-      if (["add", "remove"].includes(decision.friend_action)) {
+      if (["add", "remove"].includes(decision.friend_action) || decision.do_not_contact) {
         updateFriendshipDecision(senderId, displayName, username, chatId, decision.friend_action, decision.friend_reason, decision.do_not_contact).catch(error => console.error("Friendship decision save failed:", error.message));
       }
       if (decision.memory_fact && !isOwnerPrivateChat) {
@@ -802,14 +802,14 @@ async function loadRelationshipContext(chatId, telegramUserId) {
 async function touchFriendProfile(chatId, telegramUserId, displayName, username, chatType) {
   const ownerId = process.env.SUPABASE_OWNER_UUID;
   if (!ownerId || !process.env.SUPABASE_SERVICE_ROLE_KEY || !telegramUserId) return;
-  const query = new URLSearchParams({ select: "interaction_count", owner_id: "eq." + ownerId, telegram_user_id: "eq." + String(telegramUserId), limit: "1" });
+  const query = new URLSearchParams({ select: "interaction_count,relationship_status", owner_id: "eq." + ownerId, telegram_user_id: "eq." + String(telegramUserId), limit: "1" });
   const rows = await supabaseRequest("ultron_friends?" + query.toString());
   const previousCount = Number(rows[0]?.interaction_count || 0);
   const now = new Date().toISOString();
   await supabaseRequest("ultron_friends?on_conflict=owner_id,telegram_user_id", {
     method: "POST",
     headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_message_at: now, last_chat_id: String(chatId), interaction_count: previousCount + 1, updated_at: now })
+    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_message_at: now, last_chat_id: String(chatId), interaction_count: previousCount + 1, ...(previousCount === 0 && String(telegramUserId) === String(process.env.OWNER_TELEGRAM_ID) ? { relationship_status: "friend" } : {}), updated_at: now })
   });
 }
 
@@ -820,7 +820,7 @@ async function updateFriendshipDecision(telegramUserId, displayName, username, c
   await supabaseRequest("ultron_friends?on_conflict=owner_id,telegram_user_id", {
     method: "POST",
     headers: { "Prefer": "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_chat_id: String(chatId), relationship_status: action === "add" ? "friend" : "not_friend", decision_reason: String(reason || "").slice(0,240), ...(doNotContact ? { do_not_contact: true } : {}), updated_at: now })
+    body: JSON.stringify({ owner_id: ownerId, telegram_user_id: String(telegramUserId), display_name: String(displayName || "Unknown Telegram user").slice(0,120), username: String(username || "").replace(/^@/, "").slice(0,64) || null, last_chat_id: String(chatId), ...(action === "add" ? { relationship_status: "friend" } : action === "remove" ? { relationship_status: "not_friend" } : {}), decision_reason: String(reason || "").slice(0,240), ...(doNotContact ? { do_not_contact: true } : {}), updated_at: now })
   });
   console.log("ULTRON friendship decision saved:", action, String(telegramUserId));
 }

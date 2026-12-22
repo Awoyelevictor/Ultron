@@ -164,8 +164,39 @@ async def lifespan(app: FastAPI):
                             if event.is_group and message_text:
                                 normalized = " ".join(message_text.lower().split())
                                 action = None
-                                invite_match = re.search(r"\b(?:invite|add)\s+(@[A-Za-z0-9_]{5,})\b", message_text, re.IGNORECASE)
+                                invite_match = re.search(
+                                    r"\b(?:invite|add)(?:\s+(?:him|her|them|this person|that person|this user|that user))?(?:\s+to\s+(?:the\s+)?group)?\s+(@[A-Za-z0-9_]{5,})\b",
+                                    message_text,
+                                    re.IGNORECASE,
+                                )
                                 invite_username = invite_match.group(1) if invite_match else None
+
+                                # Answer natural-language admin-status questions from Telegram itself,
+                                # not from the language model's guess.
+                                asks_admin_status = bool(re.search(
+                                    r"\b(?:are you|you're|you are|am i|i am|so am i).{0,45}\b(?:an?\s+)?admin(?:istrator)?\b|\b(?:admin|administrator)\s+(?:status|rights|permissions)\b",
+                                    normalized,
+                                    re.IGNORECASE,
+                                ))
+                                if asks_admin_status:
+                                    actor = await event.get_sender()
+                                    me = await telegram_client.get_me()
+                                    actor_permissions = await telegram_client.get_permissions(chat, actor)
+                                    me_permissions = await telegram_client.get_permissions(chat, me)
+                                    actor_admin = bool(getattr(actor_permissions, "is_admin", False) or getattr(actor_permissions, "is_creator", False))
+                                    me_admin = bool(getattr(me_permissions, "is_admin", False) or getattr(me_permissions, "is_creator", False))
+                                    actor_rights = getattr(actor_permissions, "admin_rights", None)
+                                    me_rights = getattr(me_permissions, "admin_rights", None)
+                                    actor_invite = bool(getattr(actor_rights, "invite_users", False) or getattr(actor_permissions, "is_creator", False))
+                                    me_invite = bool(getattr(me_rights, "invite_users", False) or getattr(me_permissions, "is_creator", False))
+                                    await event.respond(
+                                        ("Yes, I have Telegram admin status." if me_admin else "No, I do not currently have Telegram admin status.")
+                                        + (" I can invite members." if me_invite else " I do not currently have invite-member permission.")
+                                        + (" You also have admin status." if actor_admin else " You do not currently have admin status.")
+                                        + (" You have invite-member permission." if actor_invite else " You do not currently have invite-member permission.")
+                                    )
+                                    return
+
                                 if invite_username:
                                     action = "invite"
                                 elif any(term in normalized for term in (

@@ -470,6 +470,41 @@ async def lifespan(app: FastAPI):
                                         print(f"Optional SONIVOX voice note {segment_index + 1} delivered through ULTRON's own Telegram account.")
                                     except Exception as voice_error:
                                         print(f"Optional voice-note delivery failed: {type(voice_error).__name__}: {str(voice_error)[:180]}")
+
+                            image_results = payload.get("image_results") or []
+                            if isinstance(image_results, list):
+                                async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as image_client:
+                                    for image_index, item in enumerate(image_results[:4]):
+                                        try:
+                                            if not isinstance(item, dict):
+                                                continue
+                                            image_url = str(item.get("imageUrl") or "")
+                                            if not image_url.startswith("https://"):
+                                                continue
+                                            image_response = await image_client.get(image_url)
+                                            image_response.raise_for_status()
+                                            content_type = image_response.headers.get("content-type", "").split(";")[0].lower()
+                                            image_bytes = image_response.content
+                                            if not content_type.startswith("image/") or len(image_bytes) < 1024 or len(image_bytes) > 8 * 1024 * 1024:
+                                                continue
+                                            extension = "png" if "png" in content_type else "webp" if "webp" in content_type else "gif" if "gif" in content_type else "jpg"
+                                            caption_parts = [
+                                                str(item.get("title") or "ULTRON image result"),
+                                                "Creator: " + str(item.get("creator") or "Unknown") if item.get("creator") else "",
+                                                "Licence: " + str(item.get("license") or "") if item.get("license") else "",
+                                                str(item.get("attribution") or ""),
+                                                "Source: " + str(item.get("url") or "") if item.get("url") else "",
+                                            ]
+                                            caption = "\\n".join(part for part in caption_parts if part)[:950]
+                                            await telegram_client.send_file(
+                                                event.chat_id,
+                                                file=(f"ultron-research-image-{image_index + 1}.{extension}", image_bytes),
+                                                caption=caption,
+                                                force_document=False,
+                                            )
+                                            print("Research image delivered through ULTRON's own Telegram account.")
+                                        except Exception as image_error:
+                                            print(f"Research image delivery failed: {type(image_error).__name__}: {str(image_error)[:160]}")
                         except Exception as exc:
                             print(
                                 f"Incoming Telegram message bridge failed: "

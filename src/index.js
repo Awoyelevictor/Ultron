@@ -20,6 +20,7 @@ const AI_PROVIDERS = [
   { name: "Gemini", key: () => process.env.GEMINI_API_KEY, url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: () => process.env.GEMINI_MODEL || "gemini-2.5-flash-lite" },
   { name: "Grok", key: () => process.env.GROK_API_KEY, url: "https://api.x.ai/v1/chat/completions", model: () => process.env.GROK_MODEL || "grok-3-mini" },
   { name: "Kimi", key: () => process.env.KIMI_API_KEY, url: "https://api.moonshot.ai/v1/chat/completions", model: () => process.env.KIMI_MODEL || "kimi-k2.5" },
+  { name: "Groq", key: () => process.env.GROQ_API_KEY, url: "https://api.groq.com/openai/v1/chat/completions", model: () => process.env.GROQ_MODEL || "qwen/qwen3.8-27b" },
   { name: "OpenRouter", key: () => process.env.OPENROUTER_API_KEY, url: "https://openrouter.ai/api/v1/chat/completions", model: () => process.env.OPENROUTER_MODEL || "openrouter/free" }
 ];
 function hasAIProvider() {
@@ -65,7 +66,7 @@ async function fetchChatWithFallback(init = {}) {
         console.log("AI provider selected:", provider.name);
         return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if (response.status === 429) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
+      if ([429, 500, 502, 503, 504].includes(response.status)) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
       else if (response.status === 401 || response.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
       errors.push(provider.name + " HTTP " + response.status + ": " + raw.slice(0, 180));
       console.error("AI provider failed; trying next provider:", provider.name, response.status);
@@ -191,6 +192,7 @@ const server = http.createServer(async (req, res) => {
         { name: "Gemini", key: process.env.GEMINI_API_KEY, url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", model: process.env.GEMINI_MODEL || "gemini-2.5-flash-lite" },
         { name: "Grok", key: process.env.GROK_API_KEY, url: "https://api.x.ai/v1/chat/completions", model: process.env.GROK_MODEL || "grok-3-mini" },
         { name: "Kimi", key: process.env.KIMI_API_KEY, url: "https://api.moonshot.ai/v1/chat/completions", model: process.env.KIMI_MODEL || "kimi-k2.5" },
+        { name: "Groq", key: process.env.GROQ_API_KEY, url: GROQ_API, model: process.env.GROQ_MODEL || MODEL },
         { name: "OpenRouter", key: process.env.OPENROUTER_API_KEY, url: "https://openrouter.ai/api/v1/chat/completions", model: process.env.OPENROUTER_MODEL || "openrouter/free" }
       ].filter(provider => provider.key && !provider.key.startsWith("REPLACE_"));
       let response = null;
@@ -220,7 +222,7 @@ const server = http.createServer(async (req, res) => {
             break;
           }
           const detail = await candidate.text().catch(() => "");
-          if (candidate.status === 429) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
+          if ([429, 500, 502, 503, 504].includes(candidate.status)) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
           else if (candidate.status === 401 || candidate.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
           lastProviderError = provider.name + " HTTP " + candidate.status + ": " + detail.slice(0, 500);
           console.error("MTProto AI provider failed:", lastProviderError);

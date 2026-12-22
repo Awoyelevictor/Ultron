@@ -223,6 +223,10 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
+      // Private one-to-one chats must never silently discard a genuine reply.
+      if (chatType === "private" && decision.action !== "reply") {
+        decision = { ...decision, action: "reply", reply: decision.reply || answer.trim().slice(0, 12000), reaction: "" };
+      }
       if (isOwnerPrivateChat && process.env.SONIVOX_API_KEY && !process.env.SONIVOX_API_KEY.startsWith("REPLACE_")) {
         decision.voice = true;
       }
@@ -244,9 +248,10 @@ const server = http.createServer(async (req, res) => {
         sendSonivoxVoice(chatId, decision.reply).catch(error => console.error("Optional voice note failed:", error.message));
       }
       if (imageResults.length) deliverImages(chatId, imageResults).catch(error => console.error("Image delivery failed:", error.message));
-      const result = { ok: true, action: decision.action, reply: decision.voice ? "" : decision.reply, reaction: decision.reaction };
+      // Keep the text reply visible even when a voice note is also generated.
+      const result = { ok: true, action: decision.action, reply: decision.reply, reaction: decision.reaction };
       if (incoming.stream === true) {
-        if (chatType === "group" && result.action === "reply" && result.reply) {
+        if (result.action === "reply" && result.reply) {
           for (let offset = 0; offset < result.reply.length; offset += 80) {
             res.write("event: delta\ndata: " + JSON.stringify({ type: "delta", text: result.reply.slice(offset, offset + 80) }) + "\n\n");
           }

@@ -87,6 +87,7 @@ async def lifespan(app: FastAPI):
                             chat_title = getattr(chat, "title", None) or ""
 
                             message_text = (event.raw_text or "").strip()
+                            print(f"Telegram incoming message: chat={chat_id} sender={sender_id} type={chat_type} text={message_text[:120]!r}")
 
                             # Owner-only outbound messaging through ULTRON's dedicated Telegram identity.
                             if event.is_private and sender_id == owner_id and message_text:
@@ -310,6 +311,7 @@ async def lifespan(app: FastAPI):
                                         return
 
                                 if action:
+                                    print(f"Telegram admin action detected: action={action} chat={chat_id} sender={sender_id} target={remove_username or invite_username or 'reply-target'}")
                                     try:
                                         actor = await event.get_sender()
                                         actor_permissions = await telegram_client.get_permissions(chat, actor)

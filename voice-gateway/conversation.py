@@ -299,7 +299,7 @@ class ConversationManager:
         self.brain_base = str(brain_url).rsplit("/", 1)[0].rstrip("/")
         self.secret = secret
 
-        @calls.on_update(filters.stream_frame(Direction.INCOMING))
+        @calls.on_update(filters.stream_frame(Direction.INCOMING, Device.MICROPHONE))
         async def handle_incoming_frames(client, update):
             if self.engine:
                 await self.engine.on_frames(update)

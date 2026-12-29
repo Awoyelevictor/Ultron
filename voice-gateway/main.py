@@ -99,6 +99,24 @@ async def lifespan(app: FastAPI):
                                     pending_outbound_messages.pop(pending_key, None)
                                     pending = None
                                 normalized_private = " ".join(message_text.lower().split())
+                                if normalized_private == "/callme" or normalized_private.startswith("/callme "):
+                                    call_text = message_text[len("/callme"):].strip()[:900]
+                                    await event.respond("Calling you now. Answer the Telegram call.")
+                                    call_url = os.getenv("ULTRON_BRAIN_CALL_URL", "https://ultron-telegram-ai.onrender.com/owner-voice-call")
+                                    try:
+                                        async with httpx.AsyncClient(timeout=190.0) as call_client:
+                                            call_response = await call_client.post(
+                                                call_url,
+                                                headers={"x-ultron-gateway-secret": gateway_secret},
+                                                json={"chat_id": owner_id, "text": call_text},
+                                            )
+                                            call_payload = call_response.json()
+                                            if not call_response.is_success or not call_payload.get("ok"):
+                                                raise RuntimeError(call_payload.get("error") or "Voice call request was rejected")
+                                    except Exception as call_error:
+                                        print(f"Owner Telegram call command failed: {type(call_error).__name__}: {str(call_error)[:180]}")
+                                        await event.respond("I couldn't start the call. Check the voice gateway and SONIVOX connection.")
+                                    return
                                 if pending and normalized_private in ("confirm send", "confirm", "send it"):
                                     try:
                                         await telegram_client.send_message(pending["user_id"], pending["message"])

@@ -108,7 +108,8 @@ class OwnerConversation:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            print("ULTRON call watchdog failed:", type(error).__name__, str(error)[:180])
+            print("ULTRON call watchdog failed; forcing call cleanup:", type(error).__name__, str(error)[:180])
+            await self.stop(leave_call=True, reason="watchdog_error")
 
     def _wav_to_pcm(self, wav_bytes):
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()

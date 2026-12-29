@@ -66,11 +66,14 @@ async function fetchChatWithFallback(init = {}) {
         console.log("AI provider selected:", provider.name);
         return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if ([429, 500, 502, 503, 504].includes(response.status)) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
-      else if (response.status === 401 || response.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
-      errors.push(provider.name + " HTTP " + response.status + ": " + raw.slice(0, 180));
+      const providerError = raw.slice(0, 180);
+      if (response.status === 401 || response.status === 403) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
+      else if (response.status === 429 && /(quota|daily|resource exhausted|limit)/i.test(providerError)) providerCooldowns.set(provider.name, Date.now() + 30 * 60 * 1000);
+      else if ([429, 500, 502, 503, 504].includes(response.status)) providerCooldowns.set(provider.name, Date.now() + 5 * 60 * 1000);
+      errors.push(provider.name + " HTTP " + response.status + ": " + providerError);
       console.error("AI provider failed; trying next provider:", provider.name, response.status);
     } catch (error) {
+      providerCooldowns.set(provider.name, Date.now() + 60 * 1000);
       errors.push(provider.name + ": " + String(error.message || error).slice(0, 180));
       console.error("AI provider unavailable; trying next provider:", provider.name, String(error.message || error).slice(0, 120));
     }

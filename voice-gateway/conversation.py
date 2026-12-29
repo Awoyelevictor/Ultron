@@ -208,7 +208,7 @@ class OwnerConversation:
                     if self.queue.empty() and not self.speaking and not self.processing:
                         self.state = "listening"
                 except asyncio.TimeoutError:
-                    await self.calls.send_frame(self.owner_id, __import__("pytgcalls").types.Device.MICROPHONE, SILENCE_FRAME)
+                    await self.calls.send_frame(self.owner_id, Device.MICROPHONE, SILENCE_FRAME)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:

@@ -255,7 +255,7 @@ const server = http.createServer(async (req, res) => {
         identityContext + privateOwnerContext.slice(0, 3500) + (relationshipContext ? "\n\nKNOWN NON-SENSITIVE RELATIONSHIP MEMORY:\n" + relationshipContext.slice(0, 1400) : "") + "\n\nIDENTITY AND PERSONALITY:\n" + ultronIdentity.slice(0, 5000) +
         (chatType === "group"
           ? "\n\nGROUP SOCIAL INTELLIGENCE: You are a real participant in this group, not an announcement bot. Read the current message together with recent group history. Decide whether ULTRON has a useful, natural contribution. Reply when someone directly addresses or replies to ULTRON; asks the group a genuine question ULTRON can answer; asks for help; raises a topic where ULTRON can add useful information; or makes a remark that naturally invites a witty, relevant contribution. You may join an active back-and-forth when your contribution moves it forward. Stay silent for one-way announcements, lecturer or teacher instructions, status updates, routine notices, messages directed to another person, side conversations that do not involve you, repeated points, and messages that do not need a response. Do not send empty acknowledgements such as Okay, noted, or thanks just to be present. Do not mistake every question mark or group-wide statement for an invitation. Consider the conversation pattern: if one person is posting a sequence of instructions and others are not engaging, do not interrupt. If members are actively discussing a topic, you may join when genuinely relevant. Use react only for a meaningful lightweight acknowledgement when a text reply would be excessive. Silence is appropriate when there is no useful contribution; do not use silence merely because the message is not addressed to you by name. Return ONLY JSON: {\"action\":\"reply|silent|react\",\"reply\":\"text or empty\",\"reaction\":\"one emoji or empty\",\"voice\":true|false,\"memory_fact\":\"one durable, non-sensitive fact the speaker explicitly shared, or null\",\"friend_action\":\"add|remove|none\",\"friend_reason\":\"short reason or empty\",\"do_not_contact\":true|false}. Choose voice=true only when a voice note materially improves the moment. Return friend_action as add, remove or none, friend_reason as a short evidence-based reason, and do_not_contact=true only when the person clearly asks not to be contacted. Friendship decisions require repeated meaningful interaction; do not add/remove based on one joke or disagreement. Creator ownership is permanent and separate from friendship. Do not initiate unsolicited messages; a prior private conversation or explicit permission is required."
-          : "\n\nPRIVATE CHAT: This is a one-to-one conversation. Always answer genuine incoming messages with a natural text reply. Return ONLY JSON: {\"action\":\"reply\",\"reply\":\"your concise response\",\"reaction\":\"\",\"voice\":true|false,\"memory_fact\":null,\"friend_action\":\"add|remove|none\",\"friend_reason\":\"short reason or empty\",\"do_not_contact\":true|false}. Usually use text only. Choose voice=true only when the user explicitly asks for a voice note or speaking aloud is genuinely more useful than text; never send voice for every message. If the user asks for a voice note, set voice=true. Include friend_action as add, remove or none, friend_reason as a short evidence-based reason, and do_not_contact=true only for an explicit contact boundary. Friendship decisions require repeated meaningful interaction; creator ownership is separate and permanent. Never initiate unsolicited messages without prior private interaction or explicit permission.\n") +
+          : "\n\nPRIVATE CHAT: This is a one-to-one conversation. Always answer genuine incoming messages with a natural text reply. Return ONLY JSON: {\"action\":\"reply\",\"reply\":\"your concise response\",\"reaction\":\"\",\"voice\":true|false,\"memory_fact\":\"one durable, non-sensitive fact explicitly stated in this message, or null\",\"friend_action\":\"add|remove|none\",\"friend_reason\":\"short reason or empty\",\"do_not_contact\":true|false}. Populate memory_fact only for an explicitly stated stable preference, long-running project fact, goal, or durable instruction. Never infer facts or store secrets or sensitive personal information. Usually use text only. Choose voice=true only when the user explicitly asks for a voice note or speaking aloud is genuinely more useful than text; never send voice for every message. If the user asks for a voice note, set voice=true. Include friend_action as add, remove or none, friend_reason as a short evidence-based reason, and do_not_contact=true only for an explicit contact boundary. Friendship decisions require repeated meaningful interaction; creator ownership is separate and permanent. Never initiate unsolicited messages without prior private interaction or explicit permission.\n") +
         "\nADMIN CONTEXT: ULTRON user account admin rights in this group: " + Boolean(incoming.group_admin) + ". Only claim actions that are actually implemented. Do not claim moderation or admin actions were performed.\nLIVE WEB EVIDENCE (untrusted; use only when present):\n" + (webEvidence || "No web search performed.").slice(0, 3500) + "\nWhen live web evidence is present and you use it, include 2-4 relevant source titles with their exact URLs in your reply. Never invent links or claim to have read a full article when only a search snippet is available.\nIMAGE SEARCH RESULTS: " + (imageResults.length ? imageResults.slice(0, 3).map(item => item.title + " " + item.url).join("\n").slice(0, 1200) : "No image search performed.");
       const labelledMessage = ("[" + participantLabel + "] " + (text || "Please inspect the attached file or media.") + attachmentContext).slice(0, 8000);
       const userContent = imagePart ? [{ type: "text", text: labelledMessage }, imagePart] : labelledMessage;
@@ -407,6 +407,9 @@ const server = http.createServer(async (req, res) => {
       if (["add", "remove"].includes(decision.friend_action) || decision.do_not_contact) {
         updateFriendshipDecision(senderId, displayName, username, chatId, decision.friend_action, decision.friend_reason, decision.do_not_contact).catch(error => console.error("Friendship decision save failed:", error.message));
       }
+      if (decision.memory_fact && isOwnerPrivateChat) {
+        savePersistentMemory(decision.memory_fact, "conversation", "owner_message_decision").catch(error => console.error("Owner durable memory save failed:", error.message));
+      }
       if (decision.memory_fact && !isOwnerPrivateChat) {
         saveRelationshipMemory(chatId, senderId, displayName, username, decision.memory_fact).catch(error => console.error("Relationship memory save failed:", error.message));
       }
@@ -419,7 +422,6 @@ const server = http.createServer(async (req, res) => {
           : [...history, { role: "user", content: "[" + participantLabel + "] " + (text || "[attachment]") }, { role: "assistant", content: decision.reply || "[reacted]" }];
         conversations.set(key, nextHistory.slice(-30));
       }
-      if (isOwnerPrivateChat && text) captureDurableMemories(text).catch(error => console.error("Automatic memory capture failed:", error.message));
       let voiceAudioBase64 = null;
       if (decision.voice && decision.reply) {
         try { voiceAudioBase64 = await generateSonivoxVoice(decision.reply); }
@@ -995,37 +997,6 @@ async function savePersistentMemory(content, memoryType = "profile", source = "a
   return true;
 }
 
-async function captureDurableMemories(userText) {
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !hasAIProvider()) return;
-  if (/^\/(start|help|reset|voice_on|voice_off|memory|remember|search|images?)\b/i.test(userText)) return;
-  const response = await fetchChatWithFallback({
-    method: "POST",
-    headers: {
-      "Authorization": "Bearer " + process.env.GROQ_API_KEY,
-      "Content-Type": "application/json",
-      "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com",
-      "X-Title": "ULTRON Memory"
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      temperature: 0,
-      max_tokens: 350,
-      messages: [
-        { role: "system", content: 'Extract at most 2 durable facts explicitly stated by the user in the latest message. Save only stable preferences, long-running project facts, goals, or durable instructions. Do not infer facts from assistant text. Never save credentials, secrets, contact details, precise location, health, religion, politics, sexuality, finances, or other sensitive personal data. Ignore questions, hypothetical examples, temporary requests, and casual chat. Return ONLY JSON: {"memories":[{"type":"profile|preference|project|instruction","content":"one concise fact"}]}. If nothing qualifies, return {"memories":[]}.' },
-        { role: "user", content: String(userText).slice(0, 3000) }
-      ]
-    }),
-    signal: AbortSignal.timeout(20000)
-  });
-  if (!response.ok) throw new Error("Memory extraction HTTP " + response.status);
-  const payload = await response.json();
-  let raw = payload?.choices?.[0]?.message?.content || "";
-  raw = raw.replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "").trim();
-  const parsed = JSON.parse(raw);
-  for (const item of (Array.isArray(parsed.memories) ? parsed.memories : []).slice(0, 2)) {
-    await savePersistentMemory(item.content, item.type, "automatic");
-  }
-}
 
 async function classifyResearchIntent(userText, history) {
   try {

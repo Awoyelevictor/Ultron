@@ -998,36 +998,22 @@ async function savePersistentMemory(content, memoryType = "profile", source = "a
 }
 
 
-async function classifyResearchIntent(userText, history) {
-  try {
-    const response = await fetchChatWithFallback({
-      method: "POST",
-      headers: { "Authorization": "Bearer " + process.env.GROQ_API_KEY, "Content-Type": "application/json", "HTTP-Referer": process.env.PUBLIC_APP_URL || "https://ultron-telegram-ai.onrender.com", "X-Title": "ULTRON Tool Router" },
-      body: JSON.stringify({
-        model: MODEL, temperature: 0, max_tokens: 180,
-        messages: [
-          { role: "system", content: `You are ULTRON autonomous tool router. Read the latest message with recent conversation history. Decide whether live web research, internet image retrieval, both, or neither would materially improve the answer. Use web research for current facts, news, verification, changing comparisons, or explicit requests to search or research. Use image retrieval when the user asks to see pictures, photos, images, or visual examples, asks what a real-world subject looks like, or when a visual reference is genuinely important. Understand indirect requests such as show me what it looks like, let me see, what does that look like, any examples, and show me that one. Do not fetch images for ordinary definitions, casual chat, code help, abstract concepts, or text-only tasks. If the user asks to create or edit an image, do not search the internet for one. Prefer no image search when uncertain. Return only valid JSON with keys webQuery and imageQuery, each a concise string or null.` },
-          ...history.slice(-4),
-          { role: "user", content: userText }
-        ]
-      }),
-      signal: AbortSignal.timeout(25000)
-    });
-    if (!response.ok) throw new Error("Tool router HTTP " + response.status);
-    const payload = await response.json();
-    const raw = payload?.choices?.[0]?.message?.content || "";
-    const cleaned = raw.replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "").trim();
-    const parsed = JSON.parse(cleaned);
-    return {
-      webQuery: typeof parsed.webQuery === "string" && parsed.webQuery.trim() ? parsed.webQuery.trim().slice(0, 400) : null,
-      imageQuery: typeof parsed.imageQuery === "string" && parsed.imageQuery.trim() ? parsed.imageQuery.trim().slice(0, 200) : null
-    };
-  } catch (error) {
-    console.error("Tool intent classification failed; using deterministic rules:", error.message);
-    return { webQuery: isTimeSensitiveQuestion(userText) ? userText : null, imageQuery: null };
-  }
+function classifyResearchIntent(userText, history = []) {
+  const text = String(userText || "").trim();
+  const recentContext = (Array.isArray(history) ? history.slice(-4) : [])
+    .map(item => String(item?.content || ""))
+    .join(" ")
+    .slice(-700);
+  const contextQuery = [recentContext, text].filter(Boolean).join(" ").slice(-500);
+  const explicitImage = extractImageQuery(text);
+  const asksForVisual = /\b(show me|let me see|show that|show it|what does .{1,100} look like|what do .{1,100} look like|any (?:visual )?examples?|visual reference|visuals|picture|photo|image)\b/i.test(text);
+  const explicitWeb = extractWebQuery(text);
+  const asksForResearch = /\b(check online|verify|fact.?check|look up|research|search|browse|find out|latest|current|currently|today|tonight|this week|recent|breaking|news|price|exchange rate|weather|release date|what happened|who is the (?:current|new))\b/i.test(text);
+  return {
+    webQuery: explicitWeb || (asksForResearch ? text : null),
+    imageQuery: explicitImage || (asksForVisual ? contextQuery : null)
+  };
 }
-
 
 
 async function analyzeImageWithGemini(dataUrl) {

@@ -21,3 +21,5 @@ jobs:
         run: node --check src/index.js
       - name: Check Python syntax
         run: python -m py_compile voice-gateway/main.py voice-gateway/conversation.py
+      - name: Test conversation audio state machine
+        run: python -m unittest discover -s voice-gateway/tests -v

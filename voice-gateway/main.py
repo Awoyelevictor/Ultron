@@ -9,6 +9,7 @@ from telethon import TelegramClient, events
 import httpx
 from telethon.sessions import StringSession
 from pytgcalls import PyTgCalls
+from conversation import conversation_manager
 
 pending_outbound_messages = {}
 pending_group_kicks = {}
@@ -51,6 +52,13 @@ async def lifespan(app: FastAPI):
                 voice_calls = PyTgCalls(telegram_client)
                 await voice_calls.start()
                 owner_id = str(os.getenv("OWNER_TELEGRAM_ID", ""))
+                if owner_id and os.getenv("ULTRON_GATEWAY_SECRET"):
+                    conversation_manager.register(
+                        voice_calls,
+                        owner_id,
+                        os.getenv("ULTRON_BRAIN_URL", "https://ultron-telegram-ai.onrender.com/mtproto-message"),
+                        os.getenv("ULTRON_GATEWAY_SECRET"),
+                    )
                 brain_url = os.getenv(
                     "ULTRON_BRAIN_URL",
                     "https://ultron-telegram-ai.onrender.com/mtproto-message",
@@ -941,6 +949,36 @@ async def call_owner(request: Request):
         raise HTTPException(status_code=502, detail="Could not establish the Telegram private call") from error
 
 
+@app.post("/conversation-owner")
+async def start_conversation_owner(request: Request):
+    secret = os.getenv("ULTRON_GATEWAY_SECRET", "")
+    supplied = request.headers.get("x-ultron-gateway-secret", "")
+    if not secret or not supplied or not __import__("hmac").compare_digest(secret, supplied):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    owner_id = str(os.getenv("OWNER_TELEGRAM_ID", ""))
+    if not owner_id:
+        raise HTTPException(status_code=503, detail="Owner Telegram ID is not configured")
+    payload = await request.json()
+    if str(payload.get("chat_id", "")) != owner_id:
+        raise HTTPException(status_code=403, detail="Calls are restricted to the owner")
+    segments = payload.get("audio_segments_base64")
+    if not isinstance(segments, list) or not segments or len(segments) > 4:
+        raise HTTPException(status_code=400, detail="Expected one to four opening WAV segments")
+    if voice_calls is None or telegram_client is None or not telegram_client.is_connected() or not await telegram_client.is_user_authorized():
+        raise HTTPException(status_code=503, detail="Private-call transport is not connected")
+    try:
+        result = await conversation_manager.start(owner_id, segments)
+        return result
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except Exception as error:
+        print("Owner conversational call start failed:", type(error).__name__, str(error)[:180])
+        raise HTTPException(status_code=502, detail="Could not establish the conversational Telegram call") from error
+
+
 @app.post("/hangup-owner")
 async def hangup_owner(request: Request):
     secret = os.getenv("ULTRON_GATEWAY_SECRET", "")
@@ -952,6 +990,9 @@ async def hangup_owner(request: Request):
         raise HTTPException(status_code=403, detail="Owner only")
     if voice_calls is None:
         raise HTTPException(status_code=503, detail="Private-call transport is not connected")
+    if conversation_manager.engine and conversation_manager.engine.active:
+        await conversation_manager.stop(owner_id)
+        return {"ok": True, "status": "ended"}
     try:
         await voice_calls.leave_call(int(owner_id))
     except Exception as error:

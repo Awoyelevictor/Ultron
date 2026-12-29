@@ -11,7 +11,7 @@ from collections import deque
 import httpx
 import imageio_ffmpeg
 from pytgcalls import filters
-from pytgcalls.types import Device, Direction, ExternalMedia, MediaStream
+from pytgcalls.types import Device, Direction, ExternalMedia, MediaStream, RecordStream
 from pytgcalls.types.raw import AudioParameters
 
 
@@ -74,13 +74,22 @@ class OwnerConversation:
         self.stop_reason = None
         self.queue = asyncio.Queue(maxsize=1200)
         try:
+            audio_parameters = AudioParameters(bitrate=SAMPLE_RATE, channels=CHANNELS)
             await self.calls.play(
                 self.owner_id,
                 MediaStream(
                     ExternalMedia.AUDIO,
-                    AudioParameters(bitrate=SAMPLE_RATE, channels=CHANNELS),
+                    audio_parameters,
                 ),
             )
+            # PyTgCalls only emits incoming microphone StreamFrames after
+            # recording is enabled for the active call. Playback alone is
+            # one-way audio and never starts the capture stream.
+            await self.calls.record(
+                self.owner_id,
+                RecordStream(True, audio_parameters),
+            )
+            print("ULTRON call microphone recording enabled for incoming audio.")
             self.pump_task = asyncio.create_task(self._output_pump())
             self.monitor_task = asyncio.create_task(self._monitor_connection())
             self.state = "listening"

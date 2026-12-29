@@ -757,6 +757,10 @@ async def send_voice(request: Request):
     if not owner_id:
         raise HTTPException(status_code=503, detail="Owner Telegram ID is not configured")
 
+    content_length = int(request.headers.get("content-length", "0") or "0")
+    if content_length > 36 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Voice payload exceeds the 36 MB limit")
+
     payload = await request.json()
     chat_id = str(payload.get("chat_id", ""))
     if chat_id != owner_id:

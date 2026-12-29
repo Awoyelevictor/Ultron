@@ -543,48 +543,16 @@ async def lifespan(app: FastAPI):
                                 "attachment": attachment,
                             }
 
-                            request_data["stream"] = True
+                            request_data["stream"] = False
                             payload = None
-                            streamed_message = None
-                            streamed_text = ""
-                            pending_text = ""
-                            last_edit = time.monotonic()
                             async with httpx.AsyncClient(timeout=150.0) as client:
-                                async with client.stream(
-                                    "POST",
+                                response = await client.post(
                                     brain_url,
                                     headers={"x-ultron-gateway-secret": gateway_secret},
                                     json=request_data,
-                                ) as response:
-                                    response.raise_for_status()
-                                    async for line in response.aiter_lines():
-                                        if not line.startswith("data:"):
-                                            continue
-                                        raw = line[5:].strip()
-                                        if not raw:
-                                            continue
-                                        try:
-                                            packet = __import__("json").loads(raw)
-                                        except Exception:
-                                            continue
-                                        event_type = packet.get("type")
-                                        if event_type == "delta":
-                                            delta = packet.get("text", "")
-                                            if not isinstance(delta, str) or not delta:
-                                                continue
-                                            streamed_text += delta
-                                            pending_text += delta
-                                            now = time.monotonic()
-                                            if len(pending_text) >= 80 or now - last_edit >= 0.8:
-                                                preview = streamed_text[:3900]
-                                                if streamed_message is None:
-                                                    streamed_message = await event.respond(preview)
-                                                else:
-                                                    await streamed_message.edit(preview)
-                                                pending_text = ""
-                                                last_edit = now
-                                        elif event_type == "result":
-                                            payload = packet
+                                )
+                                response.raise_for_status()
+                                payload = response.json()
                             if not payload:
                                 raise RuntimeError("Brain stream ended without a result event.")
                             if payload.get("action") == "silent":

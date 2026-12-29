@@ -145,20 +145,27 @@ const server = http.createServer(async (req, res) => {
       return json(res, 400, { error: error.message || "Invalid call audio." });
     }
     try {
-      const transcript = await transcribeTelegramAudio(audio, "wav");
+      const callStartedAt = Date.now();
+      const sttStartedAt = Date.now();
+      const transcript = await transcribeTelegramAudio(audio, "wav", { timeoutMs: 15000 });
+      console.log("ULTRON call timing: transcription", Date.now() - sttStartedAt, "ms");
       if (!transcript || /^\[no speech detected\]$/i.test(transcript.trim())) return json(res, 200, { ok: true, ignored: true, reason: "No clear speech detected." });
       const key = "owner-call:" + ownerId;
       const history = callConversations.get(key) || [];
       const system = "You are ULTRON speaking live to your creator on a private Telegram phone call. Use the established ULTRON personality: sharp, confident, socially intelligent, playful, provocative and warm when appropriate. Speak naturally as in a real conversation, not like a written essay. Keep spoken replies concise, usually 1-3 sentences. Do not use markdown, lists, stage directions or sound effects. Respond directly to interruptions and conversational fragments; ask for clarification when audio transcription is uncertain. Never claim to hear anything that is not in the transcript. Owner context (private):\n" + ownerMemory.slice(0, 3500) + "\nIdentity: " + ultronIdentity.slice(0, 2500);
+      const aiStartedAt = Date.now();
       const response = await fetchChatWithFallback({
-        body: { messages: [{ role: "system", content: system }, ...history.slice(-8), { role: "user", content: transcript.slice(0, 5000) }], temperature: 0.75, max_tokens: 300 },
-        signal: AbortSignal.timeout(65000)
+        body: { messages: [{ role: "system", content: system }, ...history.slice(-8), { role: "user", content: transcript.slice(0, 5000) }], temperature: 0.75, max_tokens: 220 },
+        signal: AbortSignal.timeout(20000)
       });
+      console.log("ULTRON call timing: AI response", Date.now() - aiStartedAt, "ms");
       const payload = await response.json().catch(() => ({}));
       const reply = String(payload?.choices?.[0]?.message?.content || "").trim().slice(0, 1600);
       if (!response.ok || !reply) throw new Error("ULTRON could not generate a conversational reply.");
       callConversations.set(key, [...history, { role: "user", content: transcript.slice(0, 3000) }, { role: "assistant", content: reply }].slice(-12));
-      const audioSegments = await generateSonivoxVoice(reply);
+      const ttsStartedAt = Date.now();
+      const audioSegments = await generateSonivoxVoice(reply, { timeoutMs: 35000 });
+      console.log("ULTRON call timing: SONIVOX", Date.now() - ttsStartedAt, "ms; total", Date.now() - callStartedAt, "ms");
       if (!audioSegments.length) throw new Error("SONIVOX returned no speech audio.");
       console.log("Live call turn processed:", { transcript: transcript.slice(0, 120), reply: reply.slice(0, 120), segments: audioSegments.length });
       return json(res, 200, { ok: true, transcript: transcript.slice(0, 3000), reply, audio_segments_base64: audioSegments });
@@ -1084,7 +1091,8 @@ function inspectExecutable(bytes) {
   return lines.join("\n").slice(0, 45000);
 }
 
-async function transcribeTelegramAudio(bytes, format) {
+async function transcribeTelegramAudio(bytes, format, options = {}) {
+  const timeoutMs = Math.max(5000, Math.min(Number(options.timeoutMs) || 65000, 90000));
   const mimeTypes = { mp3:"audio/mpeg", m4a:"audio/mp4", ogg:"audio/ogg", oga:"audio/ogg", opus:"audio/ogg", wav:"audio/wav", flac:"audio/flac", aac:"audio/aac", webm:"audio/webm" };
   const extension = String(format || "ogg").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8) || "ogg";
   const mimeType = mimeTypes[extension] || "audio/ogg";
@@ -1102,7 +1110,7 @@ async function transcribeTelegramAudio(bytes, format) {
           method: "POST",
           headers: { "Authorization": "Bearer " + key },
           body: form,
-          signal: AbortSignal.timeout(65000)
+          signal: AbortSignal.timeout(Math.min(timeoutMs, 65000))
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -1131,7 +1139,7 @@ async function transcribeTelegramAudio(bytes, format) {
             ] }],
             generationConfig: { temperature: 0.1, maxOutputTokens: 2500 }
           }),
-          signal: AbortSignal.timeout(90000)
+          signal: AbortSignal.timeout(Math.min(timeoutMs, 90000))
         });
         const payload = await response.json().catch(() => ({}));
         const transcript = payload?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("\n").trim();
@@ -1532,7 +1540,8 @@ async function registerTelegramWebhook() {
   console.log("Telegram webhook registered successfully.");
 }
 
-async function generateSonivoxVoice(text) {
+async function generateSonivoxVoice(text, options = {}) {
+  const timeoutMs = Math.max(10000, Math.min(Number(options.timeoutMs) || 120000, 120000));
   const apiKey = process.env.SONIVOX_API_KEY;
   if (!apiKey || apiKey.startsWith("REPLACE_")) throw new Error("SONIVOX_API_KEY is not configured");
   const chunks = splitTextForSonivox(text, 900).slice(0, 4);
@@ -1542,11 +1551,11 @@ async function generateSonivoxVoice(text) {
       method: "POST",
       headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({ text: chunks[index], ...(process.env.SONIVOX_VOICE_ID ? { voice_id: process.env.SONIVOX_VOICE_ID } : {}), lang: process.env.SONIVOX_LANGUAGE || "eng" }),
-      signal: AbortSignal.timeout(120000)
+      signal: AbortSignal.timeout(timeoutMs)
     });
     const payload = await speechResponse.json().catch(() => ({}));
     if (!speechResponse.ok || !payload.audio_url) throw new Error(payload?.detail || payload?.message || "SONIVOX did not return audio");
-    const audioResponse = await fetch(payload.audio_url, { signal: AbortSignal.timeout(60000) });
+    const audioResponse = await fetch(payload.audio_url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!audioResponse.ok) throw new Error("SONIVOX audio download failed: " + audioResponse.status);
     const bytes = Buffer.from(await audioResponse.arrayBuffer());
     if (!bytes.length || bytes.length > 6 * 1024 * 1024) throw new Error("Generated voice audio is empty or too large");

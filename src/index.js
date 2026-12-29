@@ -1486,7 +1486,7 @@ async function sendSonivoxVoice(chatId, text) {
   if (!gatewaySecret || gatewaySecret.startsWith("REPLACE_")) {
     throw new Error("ULTRON_GATEWAY_SECRET is not configured");
   }
-  const gatewayUrl = (process.env.ULTRON_VOICE_GATEWAY_URL || "https://ultron-voice-gateway.onrender.com").replace(/\\/$/, "");
+  const gatewayUrl = (process.env.ULTRON_VOICE_GATEWAY_URL || "https://ultron-voice-gateway.onrender.com").replace(/\/$/, "");
   const audioSegments = await generateSonivoxVoice(text);
   if (!audioSegments.length) throw new Error("SONIVOX returned no audio segments");
   const response = await fetch(gatewayUrl + "/send-voice", {

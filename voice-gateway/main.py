@@ -556,8 +556,6 @@ async def lifespan(app: FastAPI):
                             if not payload:
                                 raise RuntimeError("Brain stream ended without a result event.")
                             if payload.get("action") == "silent":
-                                if streamed_message:
-                                    await streamed_message.delete()
                                 return
                             reaction = payload.get("reaction")
                             if reaction:
@@ -567,17 +565,8 @@ async def lifespan(app: FastAPI):
                                     print(f"Telegram reaction failed: {type(reaction_error).__name__}: {str(reaction_error)[:120]}")
                             reply = payload.get("reply")
                             if reply:
-                                if streamed_message:
-                                    first_part = reply[:3900]
-                                    if streamed_message.raw_text != first_part:
-                                        await streamed_message.edit(first_part)
-                                    for start in range(3900, len(reply), 3900):
-                                        await event.respond(reply[start:start + 3900])
-                                elif not streamed_message:
-                                    for start in range(0, len(reply), 4000):
-                                        await event.respond(reply[start:start + 4000])
-                            elif streamed_message:
-                                await streamed_message.delete()
+                                for start in range(0, len(reply), 4000):
+                                    await event.respond(reply[start:start + 4000])
                             voice_segments = payload.get("voice_audio_base64") or []
                             if isinstance(voice_segments, list):
                                 for segment_index, encoded_audio in enumerate(voice_segments[:4]):

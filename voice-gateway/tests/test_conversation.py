@@ -43,7 +43,7 @@ sys.modules.setdefault("httpx", types.SimpleNamespace(AsyncClient=object))
 sys.modules.setdefault("imageio_ffmpeg", types.SimpleNamespace(get_ffmpeg_exe=lambda: "ffmpeg"))
 
 sys.path.insert(0, "voice-gateway")
-from conversation import FRAME_BYTES, OwnerConversation
+from conversation import DEFAULT_FRAME_TIMEOUT_SECONDS, FRAME_BYTES, OwnerConversation
 
 
 def pcm_frame(amplitude):
@@ -81,6 +81,20 @@ class ConversationAudioTests(unittest.TestCase):
                 await engine._consume_frame(pcm_frame(0))
             engine._finish_capture.assert_awaited_once()
         asyncio.run(run())
+
+    def test_call_session_expires_without_incoming_frames(self):
+        engine = OwnerConversation(None, 123, "https://example.invalid", "secret")
+        engine.active = True
+        engine.started_at = 1000
+        engine.last_frame_at = 1000
+        self.assertTrue(engine.is_stale(now=1000 + DEFAULT_FRAME_TIMEOUT_SECONDS + 1))
+
+    def test_recent_incoming_frames_keep_call_session_alive(self):
+        engine = OwnerConversation(None, 123, "https://example.invalid", "secret")
+        engine.active = True
+        engine.started_at = 1000
+        engine.last_frame_at = 1090
+        self.assertFalse(engine.is_stale(now=1100))
 
 
 if __name__ == "__main__":

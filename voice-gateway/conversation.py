@@ -20,6 +20,7 @@ CHANNELS = 2
 FRAME_MS = 10
 FRAME_BYTES = SAMPLE_RATE * 2 * CHANNELS * FRAME_MS // 1000
 SILENCE_FRAME = bytes(FRAME_BYTES)
+DEFAULT_FRAME_TIMEOUT_SECONDS = 120
 
 
 class OwnerConversation:
@@ -33,6 +34,7 @@ class OwnerConversation:
         self.queue = asyncio.Queue(maxsize=1200)
         self.pump_task = None
         self.turn_task = None
+        self.monitor_task = None
         self.capture = []
         self.preroll = deque(maxlen=18)
         self.active_frames = 0
@@ -43,7 +45,24 @@ class OwnerConversation:
         self.processing = False
         self.last_frame_log = 0.0
         self.started_at = None
+        self.last_frame_at = None
         self.turn_count = 0
+        self.stop_reason = None
+
+    def frame_timeout_seconds(self):
+        try:
+            configured = int(os.getenv("ULTRON_CALL_FRAME_TIMEOUT_SECONDS", DEFAULT_FRAME_TIMEOUT_SECONDS))
+        except (TypeError, ValueError):
+            configured = DEFAULT_FRAME_TIMEOUT_SECONDS
+        return max(30, min(configured, 600))
+
+    def is_stale(self, now=None):
+        if not self.active:
+            return True
+        reference = self.last_frame_at or self.started_at
+        if reference is None:
+            return True
+        return (now or time.time()) - reference > self.frame_timeout_seconds()
 
     async def start(self, audio_segments):
         if self.active:
@@ -51,6 +70,8 @@ class OwnerConversation:
         self.active = True
         self.state = "connecting"
         self.started_at = time.time()
+        self.last_frame_at = self.started_at
+        self.stop_reason = None
         self.queue = asyncio.Queue(maxsize=1200)
         try:
             await self.calls.play(
@@ -61,6 +82,7 @@ class OwnerConversation:
                 ),
             )
             self.pump_task = asyncio.create_task(self._output_pump())
+            self.monitor_task = asyncio.create_task(self._monitor_connection())
             self.state = "listening"
             for encoded in audio_segments:
                 raw = base64.b64decode(encoded, validate=True)
@@ -68,10 +90,25 @@ class OwnerConversation:
                     raise ValueError("Opening audio must be a WAV file under 6 MB")
                 pcm = await asyncio.to_thread(self._wav_to_pcm, raw)
                 await self._queue_pcm(pcm)
+            print("ULTRON owner call started; incoming audio watchdog enabled.")
             return {"ok": True, "status": "conversation_active"}
         except Exception:
-            await self.stop(leave_call=True)
+            await self.stop(leave_call=True, reason="startup_failed")
             raise
+
+    async def _monitor_connection(self):
+        try:
+            while self.active:
+                await asyncio.sleep(10)
+                if self.is_stale():
+                    age = round(time.time() - (self.last_frame_at or self.started_at or time.time()))
+                    print(f"ULTRON call watchdog: no incoming audio frames for {age}s; releasing stale call.")
+                    await self.stop(leave_call=True, reason="incoming_audio_timeout")
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print("ULTRON call watchdog failed:", type(error).__name__, str(error)[:180])
 
     def _wav_to_pcm(self, wav_bytes):
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
@@ -116,6 +153,7 @@ class OwnerConversation:
     async def on_frames(self, update):
         if not self.active or int(getattr(update, "chat_id", 0)) != self.owner_id:
             return
+        self.last_frame_at = time.time()
         for item in getattr(update, "frames", []):
             frame = bytes(getattr(item, "frame", b""))
             if not frame:
@@ -262,27 +300,37 @@ class OwnerConversation:
             if self.active and not self.speaking and self.queue.empty():
                 self.state = "listening"
 
-    async def stop(self, leave_call=True):
+    async def stop(self, leave_call=True, reason="requested"):
+        if not self.active and self.state == "ended":
+            return
         self.active = False
         self.state = "ending"
-        if self.turn_task and not self.turn_task.done():
-            self.turn_task.cancel()
-        if self.pump_task and not self.pump_task.done():
-            self.pump_task.cancel()
-        for task in (self.turn_task, self.pump_task):
-            if task:
+        self.stop_reason = reason
+        current = asyncio.current_task()
+        tasks = (self.turn_task, self.pump_task, self.monitor_task)
+        for task in tasks:
+            if task and task is not current and not task.done():
+                task.cancel()
+        for task in tasks:
+            if task and task is not current:
                 try:
                     await task
                 except (asyncio.CancelledError, Exception):
                     pass
+        self.turn_task = None
+        self.pump_task = None
+        self.monitor_task = None
         self.capture = []
+        self.speaking = False
+        self.processing = False
         self._clear_output()
         if leave_call:
             try:
                 await self.calls.leave_call(self.owner_id)
-            except Exception:
-                pass
+            except Exception as error:
+                print("ULTRON call cleanup leave_call:", type(error).__name__, str(error)[:140])
         self.state = "ended"
+        print("ULTRON owner call ended:", reason)
 
 
 class ConversationManager:
@@ -292,6 +340,7 @@ class ConversationManager:
         self.owner_id = None
         self.brain_base = None
         self.secret = None
+        self._lock = asyncio.Lock()
 
     def register(self, calls, owner_id, brain_url, secret):
         self.calls = calls
@@ -307,17 +356,28 @@ class ConversationManager:
     async def start(self, owner_id, segments):
         if str(owner_id) != self.owner_id:
             raise PermissionError("Conversation calls are restricted to the owner")
-        if self.engine and self.engine.active:
-            raise RuntimeError("An owner conversation is already active")
-        self.engine = OwnerConversation(self.calls, int(owner_id), self.brain_base, self.secret)
-        return await self.engine.start(segments)
+        async with self._lock:
+            if self.engine and self.engine.active:
+                if self.engine.is_stale():
+                    print("ULTRON call manager: reclaiming stale conversation before new call.")
+                    await self.engine.stop(leave_call=True, reason="stale_session_reclaimed")
+                    self.engine = None
+                else:
+                    raise RuntimeError("An owner conversation is already active")
+            self.engine = OwnerConversation(self.calls, int(owner_id), self.brain_base, self.secret)
+            try:
+                return await self.engine.start(segments)
+            except Exception:
+                self.engine = None
+                raise
 
     async def stop(self, owner_id):
         if str(owner_id) != self.owner_id:
             raise PermissionError("Conversation calls are restricted to the owner")
-        if self.engine:
-            await self.engine.stop(leave_call=True)
-            self.engine = None
+        async with self._lock:
+            if self.engine:
+                await self.engine.stop(leave_call=True, reason="owner_hangup")
+                self.engine = None
 
 
 conversation_manager = ConversationManager()

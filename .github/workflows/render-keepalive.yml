@@ -1,0 +1,22 @@
+name: Keep ULTRON Voice Gateway Awake
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping Render Voice Gateway
+        env:
+          GATEWAY_URL: https://ultron-voice-gateway.onrender.com/
+        run: |
+          echo "Pinging ULTRON Voice Gateway at $(date -u)"
+          curl --silent --show-error --max-time 45 --output /dev/null "$GATEWAY_URL"
+          echo "Gateway received keep-alive request."

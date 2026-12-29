@@ -310,8 +310,9 @@ const server = http.createServer(async (req, res) => {
           lastProviderError = provider.name + " HTTP " + candidate.status + ": " + detail.slice(0, 500);
           console.error("MTProto AI provider failed:", lastProviderError);
         } catch (error) {
+          providerCooldowns.set(provider.name, Date.now() + 60 * 1000);
           lastProviderError = provider.name + ": " + String(error.message || error);
-          console.error("MTProto AI provider unavailable:", lastProviderError);
+          console.error("MTProto AI provider unavailable; cooling down and trying next:", lastProviderError);
         }
       }
       if (response) console.log("MTProto AI provider selected:", activeProvider);

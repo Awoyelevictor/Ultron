@@ -725,10 +725,44 @@ async def root():
     return {
         "service": "ULTRON Voice Gateway",
         "status": "online",
-        "purpose": "Dedicated MTProto transport for Telegram messaging and group voice chats",
+        "purpose": "Dedicated MTProto transport for Telegram messaging and private calls",
         "setup": state,
     }
 
+
+@app.get("/health")
+async def health():
+    connected = bool(telegram_client and telegram_client.is_connected())
+    authorized = bool(connected and await telegram_client.is_user_authorized())
+    engine = conversation_manager.engine
+    return {
+        "ok": True,
+        "service": "ultron-voice-gateway",
+        "telegram_connected": connected,
+        "telegram_authorized": authorized,
+        "voice_transport_started": voice_calls is not None,
+        "call_active": bool(engine and engine.active),
+        "call_state": engine.state if engine else "idle",
+    }
+
+
+@app.get("/conversation-status")
+async def conversation_status(request: Request):
+    secret = os.getenv("ULTRON_GATEWAY_SECRET", "")
+    supplied = request.headers.get("x-ultron-gateway-secret", "")
+    if not secret or not supplied or not __import__("hmac").compare_digest(secret, supplied):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    engine = conversation_manager.engine
+    return {
+        "ok": True,
+        "active": bool(engine and engine.active),
+        "state": engine.state if engine else "idle",
+        "stale": bool(engine and engine.is_stale()),
+        "started_at": engine.started_at if engine else None,
+        "last_incoming_frame_at": engine.last_frame_at if engine else None,
+        "turn_count": engine.turn_count if engine else 0,
+        "stop_reason": engine.stop_reason if engine else None,
+    }
 
 @app.post("/send-voice")
 async def send_voice(request: Request):

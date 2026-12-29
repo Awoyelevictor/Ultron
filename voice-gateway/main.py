@@ -4,7 +4,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from telethon import TelegramClient, events
 import httpx
 from telethon.sessions import StringSession
@@ -744,6 +744,68 @@ async def root():
         "purpose": "Dedicated MTProto transport for Telegram messaging and group voice chats",
         "setup": state,
     }
+
+
+@app.post("/send-voice")
+async def send_voice(request: Request):
+    secret = os.getenv("ULTRON_GATEWAY_SECRET", "")
+    supplied = request.headers.get("x-ultron-gateway-secret", "")
+    if not secret or not supplied or not __import__("hmac").compare_digest(secret, supplied):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    owner_id = str(os.getenv("OWNER_TELEGRAM_ID", ""))
+    if not owner_id:
+        raise HTTPException(status_code=503, detail="Owner Telegram ID is not configured")
+
+    payload = await request.json()
+    chat_id = str(payload.get("chat_id", ""))
+    if chat_id != owner_id:
+        raise HTTPException(status_code=403, detail="Voice delivery is restricted to the owner chat")
+
+    segments = payload.get("audio_segments_base64")
+    if not isinstance(segments, list) or not segments or len(segments) > 4:
+        raise HTTPException(status_code=400, detail="Expected between one and four WAV audio segments")
+    if telegram_client is None or not telegram_client.is_connected() or not await telegram_client.is_user_authorized():
+        raise HTTPException(status_code=503, detail="ULTRON Telegram account is not connected")
+
+    import base64
+    import subprocess
+    import imageio_ffmpeg
+
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    sent = 0
+    for index, encoded in enumerate(segments):
+        if not isinstance(encoded, str) or len(encoded) > 9 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Audio segment is too large")
+        try:
+            raw_audio = base64.b64decode(encoded, validate=True)
+            if not raw_audio.startswith(b"RIFF") or len(raw_audio) > 6 * 1024 * 1024:
+                raise ValueError("Expected a WAV segment within the 6 MB limit")
+            converted = await asyncio.to_thread(
+                subprocess.run,
+                [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0", "-vn", "-c:a", "libopus", "-b:a", "32k", "-vbr", "on", "-application", "voip", "-f", "ogg", "pipe:1"],
+                input=raw_audio,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=45,
+                check=True,
+            )
+            if not converted.stdout:
+                raise RuntimeError("FFmpeg returned empty OGG audio")
+            await telegram_client.send_file(
+                int(chat_id),
+                file=("ultron-voice.ogg", converted.stdout),
+                voice_note=True,
+                force_document=False,
+            )
+            sent += 1
+        except HTTPException:
+            raise
+        except Exception as error:
+            print(f"SONIVOX voice delivery failed for segment {index + 1}: {type(error).__name__}: {str(error)[:160]}")
+            raise HTTPException(status_code=502, detail=f"Could not convert or deliver voice segment {index + 1}") from error
+
+    return {"ok": True, "sent": sent}
 
 
 @app.get("/health")

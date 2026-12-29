@@ -12,6 +12,7 @@ from pytgcalls import PyTgCalls
 
 pending_outbound_messages = {}
 pending_group_kicks = {}
+active_owner_call_files = {}
 
 state = {
     "telegram_session": "not_configured",
@@ -823,3 +824,124 @@ async def status():
 
 from mobile_api import router as mobile_router
 app.include_router(mobile_router)
+
+
+@app.post("/call-owner")
+async def call_owner(request: Request):
+    secret = os.getenv("ULTRON_GATEWAY_SECRET", "")
+    supplied = request.headers.get("x-ultron-gateway-secret", "")
+    if not secret or not supplied or not __import__("hmac").compare_digest(secret, supplied):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    owner_id = str(os.getenv("OWNER_TELEGRAM_ID", ""))
+    if not owner_id:
+        raise HTTPException(status_code=503, detail="Owner Telegram ID is not configured")
+    payload = await request.json()
+    if str(payload.get("chat_id", "")) != owner_id:
+        raise HTTPException(status_code=403, detail="Calls are restricted to the owner")
+    if voice_calls is None or telegram_client is None or not telegram_client.is_connected() or not await telegram_client.is_user_authorized():
+        raise HTTPException(status_code=503, detail="Private-call transport is not connected")
+    if owner_id in active_owner_call_files:
+        raise HTTPException(status_code=409, detail="An owner call is already active")
+
+    segments = payload.get("audio_segments_base64")
+    if not isinstance(segments, list) or not segments or len(segments) > 4:
+        raise HTTPException(status_code=400, detail="Expected one to four WAV audio segments")
+
+    import base64
+    import tempfile
+    import wave
+
+    temp = tempfile.NamedTemporaryFile(prefix="ultron-call-", suffix=".wav", delete=False)
+    path = temp.name
+    temp.close()
+    total_duration = 0.0
+    try:
+        params = None
+        frames = []
+        for index, encoded in enumerate(segments):
+            if not isinstance(encoded, str) or len(encoded) > 9 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Audio segment is too large")
+            raw = base64.b64decode(encoded, validate=True)
+            if len(raw) > 6 * 1024 * 1024 or not raw.startswith(b"RIFF"):
+                raise HTTPException(status_code=400, detail="Each segment must be a WAV file within 6 MB")
+            source = tempfile.NamedTemporaryFile(prefix="ultron-call-segment-", suffix=".wav", delete=False)
+            source_path = source.name
+            source.write(raw)
+            source.close()
+            try:
+                with wave.open(source_path, "rb") as wav:
+                    current = wav.getparams()
+                    if params is None:
+                        params = current
+                    elif (current.nchannels, current.sampwidth, current.framerate, current.comptype) != (params.nchannels, params.sampwidth, params.framerate, params.comptype):
+                        raise HTTPException(status_code=400, detail="SONIVOX WAV segments must use matching audio formats")
+                    frames.append(wav.readframes(wav.getnframes()))
+                    total_duration += wav.getnframes() / float(wav.getframerate())
+            finally:
+                try:
+                    os.unlink(source_path)
+                except OSError:
+                    pass
+        if not params or not frames or total_duration <= 0 or total_duration > 120:
+            raise HTTPException(status_code=400, detail="Call audio must be between 0 and 120 seconds")
+        with wave.open(path, "wb") as output:
+            output.setparams(params)
+            for chunk in frames:
+                output.writeframes(chunk)
+
+        await voice_calls.play(int(owner_id), path)
+        active_owner_call_files[owner_id] = path
+
+        async def finish_call_after_playback():
+            await asyncio.sleep(total_duration + 15)
+            try:
+                await voice_calls.leave_call(int(owner_id))
+            except Exception as error:
+                print(f"Owner private-call hangup: {type(error).__name__}: {str(error)[:140]}")
+            finally:
+                active_owner_call_files.pop(owner_id, None)
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+        asyncio.create_task(finish_call_after_playback())
+        return {"ok": True, "status": "connected", "audio_duration_seconds": round(total_duration, 1)}
+    except HTTPException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    except Exception as error:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        print(f"Owner private-call start failed: {type(error).__name__}: {str(error)[:180]}")
+        raise HTTPException(status_code=502, detail="Could not establish the Telegram private call") from error
+
+
+@app.post("/hangup-owner")
+async def hangup_owner(request: Request):
+    secret = os.getenv("ULTRON_GATEWAY_SECRET", "")
+    supplied = request.headers.get("x-ultron-gateway-secret", "")
+    if not secret or not supplied or not __import__("hmac").compare_digest(secret, supplied):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    owner_id = str(os.getenv("OWNER_TELEGRAM_ID", ""))
+    if not owner_id or str((await request.json()).get("chat_id", "")) != owner_id:
+        raise HTTPException(status_code=403, detail="Owner only")
+    if voice_calls is None:
+        raise HTTPException(status_code=503, detail="Private-call transport is not connected")
+    try:
+        await voice_calls.leave_call(int(owner_id))
+    except Exception as error:
+        raise HTTPException(status_code=409, detail="No active owner call") from error
+    path = active_owner_call_files.pop(owner_id, None)
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    return {"ok": True, "status": "ended"}

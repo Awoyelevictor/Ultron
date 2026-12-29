@@ -30,10 +30,16 @@ class MediaStream:
         pass
 
 
+class RecordStream:
+    def __init__(self, *args, **kwargs):
+        pass
+
+
 pytgcalls_types.Device = Device
 pytgcalls_types.Direction = Direction
 pytgcalls_types.ExternalMedia = ExternalMedia
 pytgcalls_types.MediaStream = MediaStream
+pytgcalls_types.RecordStream = RecordStream
 pytgcalls_raw = types.ModuleType("pytgcalls.types.raw")
 pytgcalls_raw.AudioParameters = lambda **kwargs: None
 sys.modules.setdefault("pytgcalls", pytgcalls)
@@ -52,6 +58,37 @@ def pcm_frame(amplitude):
 
 
 class ConversationAudioTests(unittest.TestCase):
+    def test_call_start_enables_incoming_microphone_recording(self):
+        class FakeCalls:
+            def __init__(self):
+                self.played = False
+                self.recorded = False
+                self.left = False
+
+            async def play(self, chat_id, stream):
+                self.played = True
+
+            async def record(self, chat_id, stream):
+                self.recorded = True
+
+            async def send_frame(self, *args):
+                pass
+
+            async def leave_call(self, chat_id):
+                self.left = True
+
+        async def run():
+            calls = FakeCalls()
+            engine = OwnerConversation(calls, 123, 'https://example.invalid', 'secret')
+            result = await engine.start([])
+            self.assertTrue(result['ok'])
+            self.assertTrue(calls.played)
+            self.assertTrue(calls.recorded)
+            await engine.stop(leave_call=True)
+            self.assertTrue(calls.left)
+
+        asyncio.run(run())
+
     def test_rms_detects_speech_level_audio(self):
         engine = OwnerConversation(None, 123, "https://example.invalid", "secret")
         self.assertGreater(engine._rms(pcm_frame(1800)), 1700)

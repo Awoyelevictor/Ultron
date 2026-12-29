@@ -1477,6 +1477,35 @@ async function generateSonivoxVoice(text) {
   return audio;
 }
 
+async function sendSonivoxVoice(chatId, text) {
+  const ownerId = String(process.env.OWNER_TELEGRAM_ID || "");
+  if (!ownerId || String(chatId) !== ownerId) {
+    throw new Error("SONIVOX voice delivery through the ULTRON account is restricted to the owner chat");
+  }
+  const gatewaySecret = process.env.ULTRON_GATEWAY_SECRET;
+  if (!gatewaySecret || gatewaySecret.startsWith("REPLACE_")) {
+    throw new Error("ULTRON_GATEWAY_SECRET is not configured");
+  }
+  const gatewayUrl = (process.env.ULTRON_VOICE_GATEWAY_URL || "https://ultron-voice-gateway.onrender.com").replace(/\\/$/, "");
+  const audioSegments = await generateSonivoxVoice(text);
+  if (!audioSegments.length) throw new Error("SONIVOX returned no audio segments");
+  const response = await fetch(gatewayUrl + "/send-voice", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-ULTRON-GATEWAY-SECRET": gatewaySecret
+    },
+    body: JSON.stringify({ chat_id: String(chatId), audio_segments_base64: audioSegments }),
+    signal: AbortSignal.timeout(180000)
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload.ok) {
+    throw new Error(payload.detail || payload.error || "ULTRON voice gateway rejected voice delivery (HTTP " + response.status + ")");
+  }
+  console.log("SONIVOX voice note(s) delivered through ULTRON's Telegram user account:", payload.sent || 0);
+  return payload;
+}
+
 function splitTextForSonivox(value, maxLength = 900) {
   let rest = String(value || "").trim();
   const chunks = [];

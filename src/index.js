@@ -79,6 +79,7 @@ async function fetchChatWithFallback(init = {}) {
   throw new Error("All configured AI providers failed. " + (errors.join(" | ") || "All configured providers are cooling down.") + (configured.length ? " Configured: " + configured.map(p => p.name).join(", ") : ""));
 }
 const conversations = new Map();
+const callConversations = new Map();
 const voicePreferences = new Map();
 const ownerMemory = await readFile(new URL("./memory.md", import.meta.url), "utf8").catch(error => { console.error("Owner memory could not be loaded:", error.message); return ""; });
 const ultronIdentity = await readFile(new URL("./personality.md", import.meta.url), "utf8").catch(error => { console.error("ULTRON identity could not be loaded:", error.message); return ""; });
@@ -122,6 +123,45 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       console.error("Owner Telegram call failed:", error.message);
       return json(res, 502, { error: error.message || "Could not start Telegram call." });
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/owner-call-turn") {
+    const secret = process.env.ULTRON_GATEWAY_SECRET;
+    if (!secret || req.headers["x-ultron-gateway-secret"] !== secret) return json(res, 401, { error: "Unauthorized" });
+    let incoming;
+    try { incoming = await readJson(req, 14 * 1024 * 1024); } catch (error) { return json(res, error.statusCode || 400, { error: error.message }); }
+    const ownerId = String(process.env.OWNER_TELEGRAM_ID || "");
+    if (!ownerId || String(incoming.chat_id || "") !== ownerId) return json(res, 403, { error: "Owner-only call turns." });
+    if (!hasAIProvider()) return json(res, 503, { error: "No AI provider is configured." });
+    let audio;
+    try {
+      audio = Buffer.from(String(incoming.audio_base64 || ""), "base64");
+      if (!audio.length || audio.length > 8 * 1024 * 1024 || audio.toString("ascii", 0, 4) !== "RIFF") throw new Error("Expected a WAV recording under 8 MB.");
+    } catch (error) {
+      return json(res, 400, { error: error.message || "Invalid call audio." });
+    }
+    try {
+      const transcript = await transcribeTelegramAudio(audio, "wav");
+      if (!transcript || /^\[no speech detected\]$/i.test(transcript.trim())) return json(res, 200, { ok: true, ignored: true, reason: "No clear speech detected." });
+      const key = "owner-call:" + ownerId;
+      const history = callConversations.get(key) || [];
+      const system = "You are ULTRON speaking live to your creator on a private Telegram phone call. Use the established ULTRON personality: sharp, confident, socially intelligent, playful, provocative and warm when appropriate. Speak naturally as in a real conversation, not like a written essay. Keep spoken replies concise, usually 1-3 sentences. Do not use markdown, lists, stage directions or sound effects. Respond directly to interruptions and conversational fragments; ask for clarification when audio transcription is uncertain. Never claim to hear anything that is not in the transcript. Owner context (private):\n" + ownerMemory.slice(0, 3500) + "\nIdentity: " + ultronIdentity.slice(0, 2500);
+      const response = await fetchChatWithFallback({
+        body: { messages: [{ role: "system", content: system }, ...history.slice(-8), { role: "user", content: transcript.slice(0, 5000) }], temperature: 0.75, max_tokens: 300 },
+        signal: AbortSignal.timeout(65000)
+      });
+      const payload = await response.json().catch(() => ({}));
+      const reply = String(payload?.choices?.[0]?.message?.content || "").trim().slice(0, 1600);
+      if (!response.ok || !reply) throw new Error("ULTRON could not generate a conversational reply.");
+      callConversations.set(key, [...history, { role: "user", content: transcript.slice(0, 3000) }, { role: "assistant", content: reply }].slice(-12));
+      const audioSegments = await generateSonivoxVoice(reply);
+      if (!audioSegments.length) throw new Error("SONIVOX returned no speech audio.");
+      console.log("Live call turn processed:", { transcript: transcript.slice(0, 120), reply: reply.slice(0, 120), segments: audioSegments.length });
+      return json(res, 200, { ok: true, transcript: transcript.slice(0, 3000), reply, audio_segments_base64: audioSegments });
+    } catch (error) {
+      console.error("Live call turn failed:", error.message);
+      return json(res, 502, { error: error.message || "Could not process the call turn." });
     }
   }
 
@@ -1532,7 +1572,7 @@ async function startSonivoxTelegramCall(chatId, text) {
   const gatewayUrl = (process.env.ULTRON_VOICE_GATEWAY_URL || "https://ultron-voice-gateway.onrender.com").replace(/\/$/, "");
   const audioSegments = await generateSonivoxVoice(text);
   if (!audioSegments.length) throw new Error("SONIVOX returned no audio segments.");
-  const response = await fetch(gatewayUrl + "/call-owner", {
+  const response = await fetch(gatewayUrl + "/conversation-owner", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-ULTRON-GATEWAY-SECRET": gatewaySecret },
     body: JSON.stringify({ chat_id: String(chatId), audio_segments_base64: audioSegments }),

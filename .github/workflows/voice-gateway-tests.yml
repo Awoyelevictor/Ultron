@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "voice-gateway/**"
+      - "src/index.js"
       - ".github/workflows/voice-gateway-tests.yml"
   pull_request:
     paths:
@@ -19,6 +20,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Check ULTRON Brain syntax
+        run: node --check src/index.js
       - name: Compile gateway modules
         run: python -m py_compile voice-gateway/conversation.py voice-gateway/main.py
       - name: Run conversation regression tests

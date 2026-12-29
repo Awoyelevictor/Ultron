@@ -1,0 +1,87 @@
+import array
+import asyncio
+import sys
+import types
+import unittest
+from unittest.mock import AsyncMock
+
+
+# Keep these unit tests dependency-light: the production dependencies are
+# exercised by Render, while this suite checks the local audio state machine.
+pytgcalls = types.ModuleType("pytgcalls")
+pytgcalls.filters = types.SimpleNamespace(stream_frame=lambda *args: None)
+pytgcalls_types = types.ModuleType("pytgcalls.types")
+
+
+class Device:
+    MICROPHONE = 1
+
+
+class Direction:
+    INCOMING = 1
+
+
+class ExternalMedia:
+    AUDIO = 1
+
+
+class MediaStream:
+    def __init__(self, *args, **kwargs):
+        pass
+
+
+pytgcalls_types.Device = Device
+pytgcalls_types.Direction = Direction
+pytgcalls_types.ExternalMedia = ExternalMedia
+pytgcalls_types.MediaStream = MediaStream
+pytgcalls_raw = types.ModuleType("pytgcalls.types.raw")
+pytgcalls_raw.AudioParameters = lambda **kwargs: None
+sys.modules.setdefault("pytgcalls", pytgcalls)
+sys.modules.setdefault("pytgcalls.types", pytgcalls_types)
+sys.modules.setdefault("pytgcalls.types.raw", pytgcalls_raw)
+sys.modules.setdefault("httpx", types.SimpleNamespace(AsyncClient=object))
+sys.modules.setdefault("imageio_ffmpeg", types.SimpleNamespace(get_ffmpeg_exe=lambda: "ffmpeg"))
+
+sys.path.insert(0, "voice-gateway")
+from conversation import FRAME_BYTES, OwnerConversation
+
+
+def pcm_frame(amplitude):
+    values = array.array("h", [amplitude] * (FRAME_BYTES // 2))
+    return values.tobytes()
+
+
+class ConversationAudioTests(unittest.TestCase):
+    def test_rms_detects_speech_level_audio(self):
+        engine = OwnerConversation(None, 123, "https://example.invalid", "secret")
+        self.assertGreater(engine._rms(pcm_frame(1800)), 1700)
+        self.assertEqual(engine._rms(pcm_frame(0)), 0)
+
+    def test_user_speech_clears_pending_assistant_audio(self):
+        async def run():
+            engine = OwnerConversation(None, 123, "https://example.invalid", "secret")
+            engine.active = True
+            engine.queue.put_nowait(b"assistant audio")
+            frame = pcm_frame(1800)
+            await engine._consume_frame(frame)
+            await engine._consume_frame(frame)
+            await engine._consume_frame(frame)
+            self.assertTrue(engine.speaking)
+            self.assertTrue(engine.queue.empty())
+            self.assertEqual(engine.state, "listening")
+        asyncio.run(run())
+
+    def test_silence_endpoints_a_user_utterance(self):
+        async def run():
+            engine = OwnerConversation(None, 123, "https://example.invalid", "secret")
+            engine.speaking = True
+            engine.capture = [pcm_frame(1800)]
+            engine._finish_capture = AsyncMock()
+            for _ in range(65):
+                await engine._consume_frame(pcm_frame(0))
+            engine._finish_capture.assert_awaited_once()
+        asyncio.run(run())
+
+
+if __name__ == "__main__":
+    unittest.main()

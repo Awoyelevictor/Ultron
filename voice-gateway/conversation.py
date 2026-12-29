@@ -339,6 +339,17 @@ class OwnerConversation:
                 await self.calls.leave_call(self.owner_id)
             except Exception as error:
                 print("ULTRON call cleanup leave_call:", type(error).__name__, str(error)[:140])
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(5.0)) as client:
+                response = await client.post(
+                    self.brain_base + "/owner-call-ended",
+                    headers={"X-ULTRON-GATEWAY-SECRET": self.secret},
+                    json={"chat_id": str(self.owner_id), "reason": str(reason)[:80]},
+                )
+                if response.status_code != 200:
+                    print("ULTRON call history finalization returned HTTP", response.status_code)
+        except Exception as error:
+            print("ULTRON call history finalization could not reach Brain:", type(error).__name__, str(error)[:140])
         self.state = "ended"
         print("ULTRON owner call ended:", reason)
 

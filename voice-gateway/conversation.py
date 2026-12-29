@@ -11,7 +11,7 @@ from collections import deque
 import httpx
 import imageio_ffmpeg
 from pytgcalls import filters
-from pytgcalls.types import Direction, ExternalMedia, MediaStream
+from pytgcalls.types import Device, Direction, ExternalMedia, MediaStream
 from pytgcalls.types.raw import AudioParameters
 
 
@@ -204,7 +204,7 @@ class OwnerConversation:
                 try:
                     chunk = await asyncio.wait_for(self.queue.get(), timeout=0.01)
                     self.queue.task_done()
-                    await self.calls.send_frame(self.owner_id, __import__("pytgcalls").types.Device.MICROPHONE, chunk)
+                    await self.calls.send_frame(self.owner_id, Device.MICROPHONE, chunk)
                     if self.queue.empty() and not self.speaking and not self.processing:
                         self.state = "listening"
                 except asyncio.TimeoutError:

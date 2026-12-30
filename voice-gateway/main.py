@@ -108,7 +108,7 @@ async def lifespan(app: FastAPI):
                                     pending = None
                                 normalized_private = " ".join(message_text.lower().split())
                                 call_match = re.match(
-                                    r"^\\s*(?:/callme|/call|call me(?: now)?|please call me(?: now)?|can you call me(?: now)?|start(?: a)? call)\\b(?:\\s*[:,-]?\\s*(.*))?$",
+                                    r"^\s*(?:/callme|/call|call me(?: now)?|please call me(?: now)?|can you call me(?: now)?|start(?: a)? call)\b(?:\s*[:,-]?\s*(.*))?$",
                                     message_text,
                                     re.IGNORECASE,
                                 )

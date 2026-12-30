@@ -149,8 +149,29 @@ async def lifespan(app: FastAPI):
                                     pending_outbound_messages.pop(pending_key, None)
                                     await event.respond("Pending message cancelled.")
                                     return
+                                # ULTRON searches his OWN Telegram dialogs, not the owner's chat list.
+                                if re.search(r"\b(?:show|list|view)\s+(?:your\s+)?(?:chats|conversations|chat\s+list)\b|\bwho(?:'s| is)\s+on\s+your\s+chat\s+list\b", normalized_private):
+                                    try:
+                                        own_dialogs = await telegram_client.get_dialogs(limit=100)
+                                        rows = []
+                                        for dialog in own_dialogs:
+                                            entity = dialog.entity
+                                            if getattr(entity, "bot", False) or getattr(entity, "deleted", False):
+                                                continue
+                                            title = (dialog.name or getattr(entity, "username", None) or str(dialog.id)).strip()
+                                            rows.append(title)
+                                        preview = rows[:35]
+                                        reply = "These are conversations on my Telegram account:\n" + "\n".join("• " + name for name in preview)
+                                        if len(rows) > len(preview):
+                                            reply += f"\n…and {len(rows) - len(preview)} more."
+                                        await event.respond(reply if rows else "My Telegram account has no visible conversations yet.")
+                                    except Exception as dialog_error:
+                                        print(f"Telegram dialog listing failed: {type(dialog_error).__name__}: {str(dialog_error)[:160]}")
+                                        await event.respond("I couldn't load my Telegram chat list just now.")
+                                    return
+
                                 match = re.search(
-                                    r"(?:message|text|tell|send\s+(?:a\s+)?message\s+to)\s+(?:(?:him|her|them|this\s+person|this\s+contact)\s+)?(?:at\s+)?(@[A-Za-z0-9_]{5,}|\+?\d[\d\s().-]{7,}\d|\d{5,})\s+(?:and\s+say|saying|say|:)\s+(.+)$",
+                                    r"(?:message|text|tell|send\s+(?:a\s+)?message\s+to)\s+(.+?)\s+(?:and\s+say|saying|say|:)\s+(.+)$",
                                     message_text, re.IGNORECASE
                                 )
                                 if match:
@@ -161,6 +182,7 @@ async def lifespan(app: FastAPI):
                                         return
                                     try:
                                         recipient = None
+                                        # Resolve @username, phone, or numeric Telegram ID directly.
                                         if recipient_ref.startswith("@"):
                                             recipient = await telegram_client.get_entity(recipient_ref)
                                         elif recipient_ref.startswith("+"):
@@ -178,10 +200,34 @@ async def lifespan(app: FastAPI):
                                                 ])
                                                 if imported.users:
                                                     recipient = imported.users[0]
-                                        else:
+                                        elif recipient_ref.isdigit():
                                             recipient = await telegram_client.get_entity(int(recipient_ref))
+                                        else:
+                                            # Name lookup is deliberately scoped to ULTRON's own dialogs.
+                                            wanted = " ".join(recipient_ref.casefold().split())
+                                            dialogs = await telegram_client.get_dialogs(limit=200)
+                                            matches = []
+                                            for dialog in dialogs:
+                                                entity = dialog.entity
+                                                if getattr(entity, "bot", False) or getattr(entity, "deleted", False):
+                                                    continue
+                                                name = " ".join((dialog.name or "").casefold().split())
+                                                username = (getattr(entity, "username", None) or "").casefold()
+                                                if name == wanted or username == wanted.lstrip("@"):
+                                                    matches.append(entity)
+                                            if len(matches) > 1:
+                                                options = []
+                                                for entity in matches[:8]:
+                                                    label = " ".join(part for part in (getattr(entity, "first_name", "") or "", getattr(entity, "last_name", "") or "") if part).strip()
+                                                    if not label:
+                                                        label = getattr(entity, "title", None) or getattr(entity, "username", None) or str(entity.id)
+                                                    options.append(f"• {label} (ID: {entity.id})")
+                                                await event.respond("I found more than one matching chat. Tell me which one:\n" + "\n".join(options))
+                                                return
+                                            if matches:
+                                                recipient = matches[0]
                                         if not recipient:
-                                            await event.respond("I couldn't find that Telegram account. Check the username or number.")
+                                            await event.respond("I couldn't find that person in my Telegram chats. Ask me to show my chats, or give me their exact @username.")
                                             return
                                         if getattr(recipient, "bot", False) or getattr(recipient, "deleted", False):
                                             await event.respond("That account is not a reachable personal Telegram account.")
@@ -199,12 +245,12 @@ async def lifespan(app: FastAPI):
                                             "label": label, "created_at": time.time()
                                         }
                                         await event.respond(
-                                            "I found " + label + ".\n\nMessage to send:\n" + body[:3500]
+                                            "I found " + label + " in my Telegram account.\n\nMessage to send:\n" + body[:3500]
                                             + "\n\nReply CONFIRM SEND to deliver it, or CANCEL to discard."
                                         )
                                     except Exception as lookup_error:
-                                        print(f"Telegram contact lookup failed: {type(lookup_error).__name__}: {str(lookup_error)[:180]}")
-                                        await event.respond("I couldn't resolve that Telegram recipient: " + str(lookup_error)[:120])
+                                        print(f"Telegram dialog recipient lookup failed: {type(lookup_error).__name__}: {str(lookup_error)[:180]}")
+                                        await event.respond("I couldn't resolve that recipient from my Telegram account: " + str(lookup_error)[:120])
                                     return
 
                             # Natural-language group administration. The requester and

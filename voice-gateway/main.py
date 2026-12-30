@@ -12,6 +12,7 @@ from pytgcalls import PyTgCalls
 from conversation import conversation_manager
 
 pending_outbound_messages = {}
+pending_outbound_recipients = {}
 pending_group_kicks = {}
 active_owner_call_files = {}
 
@@ -107,6 +108,49 @@ async def lifespan(app: FastAPI):
                                     pending_outbound_messages.pop(pending_key, None)
                                     pending = None
                                 normalized_private = " ".join(message_text.lower().split())
+
+                                # A bare @username from the owner means: look for this person
+                                # in ULTRON's own Telegram dialog list and remember the selection.
+                                bare_username = re.fullmatch(r"@([A-Za-z0-9_]{5,})", message_text.strip())
+                                if bare_username:
+                                    wanted_username = bare_username.group(1).casefold()
+                                    try:
+                                        dialogs = await telegram_client.get_dialogs(limit=300)
+                                        found = None
+                                        for dialog in dialogs:
+                                            entity = dialog.entity
+                                            if (getattr(entity, "username", None) or "").casefold() == wanted_username:
+                                                found = entity
+                                                break
+                                        if not found:
+                                            await event.respond("I checked my own Telegram chat list and couldn't find @" + bare_username.group(1) + ".")
+                                            return
+                                        label = " ".join(part for part in (getattr(found, "first_name", "") or "", getattr(found, "last_name", "") or "") if part).strip()
+                                        if not label:
+                                            label = "@" + bare_username.group(1)
+                                        pending_outbound_recipients[pending_key] = {
+                                            "user_id": int(found.id), "label": label, "created_at": time.time()
+                                        }
+                                        await event.respond("Yes — @" + bare_username.group(1) + " is in my Telegram chat list. What would you like me to say?")
+                                    except Exception as dialog_error:
+                                        print(f"Telegram username dialog lookup failed: {type(dialog_error).__name__}: {str(dialog_error)[:160]}")
+                                        await event.respond("I couldn't search my Telegram chat list right now.")
+                                    return
+
+                                selected = pending_outbound_recipients.get(pending_key)
+                                if selected and time.time() - selected.get("created_at", 0) > 600:
+                                    pending_outbound_recipients.pop(pending_key, None)
+                                    selected = None
+                                if selected and normalized_private not in ("cancel", "cancel send", "cancel message"):
+                                    body_text = re.sub(r"^(?:say|tell him|tell her|send him|send her|message him|message her)\s*[:,]?\s*", "", message_text, flags=re.IGNORECASE).strip()
+                                    if body_text:
+                                        pending_outbound_messages[pending_key] = {
+                                            "user_id": selected["user_id"], "message": body_text[:4000],
+                                            "label": selected["label"], "created_at": time.time()
+                                        }
+                                        pending_outbound_recipients.pop(pending_key, None)
+                                        await event.respond("Message for " + selected["label"] + ":\n\n" + body_text[:3500] + "\n\nReply CONFIRM SEND to deliver it, or CANCEL to discard.")
+                                        return
                                 call_match = re.match(
                                     r"^\s*(?:/callme|/call|call me(?: now)?|please call me(?: now)?|can you call me(?: now)?|start(?: a)? call)\b(?:\s*[:,-]?\s*(.*))?$",
                                     message_text,

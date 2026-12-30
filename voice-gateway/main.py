@@ -107,9 +107,14 @@ async def lifespan(app: FastAPI):
                                     pending_outbound_messages.pop(pending_key, None)
                                     pending = None
                                 normalized_private = " ".join(message_text.lower().split())
-                                if normalized_private == "/callme" or normalized_private.startswith("/callme "):
-                                    call_text = message_text[len("/callme"):].strip()[:900]
-                                    await event.respond("Calling you now. Answer the Telegram call.")
+                                call_match = re.match(
+                                    r"^\\s*(?:/callme|/call|call me(?: now)?|please call me(?: now)?|can you call me(?: now)?|start(?: a)? call)\\b(?:\\s*[:,-]?\\s*(.*))?$",
+                                    message_text,
+                                    re.IGNORECASE,
+                                )
+                                if call_match:
+                                    call_text = (call_match.group(1) or "").strip()[:900]
+                                    await event.respond("Got it. Starting your Telegram call now...")
                                     call_url = os.getenv("ULTRON_BRAIN_CALL_URL", "https://ultron-telegram-ai.onrender.com/owner-voice-call")
                                     try:
                                         async with httpx.AsyncClient(timeout=190.0) as call_client:
@@ -121,9 +126,10 @@ async def lifespan(app: FastAPI):
                                             call_payload = call_response.json()
                                             if not call_response.is_success or not call_payload.get("ok"):
                                                 raise RuntimeError(call_payload.get("error") or "Voice call request was rejected")
+                                        await event.respond("Your Telegram call is ringing. Answer it now.")
                                     except Exception as call_error:
                                         print(f"Owner Telegram call command failed: {type(call_error).__name__}: {str(call_error)[:180]}")
-                                        await event.respond("I couldn't start the call. Check the voice gateway and SONIVOX connection.")
+                                        await event.respond("I couldn't start the call. The voice request failed; try again shortly.")
                                     return
                                 if pending and normalized_private in ("confirm send", "confirm", "send it"):
                                     try:

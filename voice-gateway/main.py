@@ -501,6 +501,24 @@ async def lifespan(app: FastAPI):
                                 return
 
                             attachment = None
+                            media = getattr(event.message, "media", None)
+                            # Telegram shared contact cards are structured MessageMediaContact
+                            # objects, not downloadable files. Extract their fields directly.
+                            if media and media.__class__.__name__ == "MessageMediaContact":
+                                contact_first = str(getattr(media, "first_name", "") or "").strip()
+                                contact_last = str(getattr(media, "last_name", "") or "").strip()
+                                contact_phone = str(getattr(media, "phone_number", "") or "").strip()
+                                contact_vcard = str(getattr(media, "vcard", "") or "").strip()
+                                contact_name = " ".join(part for part in (contact_first, contact_last) if part)
+                                contact_details = ["SHARED TELEGRAM CONTACT CARD"]
+                                if contact_name:
+                                    contact_details.append("Name: " + contact_name)
+                                if contact_phone:
+                                    contact_details.append("Phone: " + contact_phone)
+                                if contact_vcard:
+                                    contact_details.append("Additional contact card data: " + contact_vcard[:1500])
+                                message_text = (message_text + "\\n\\n" + "\\n".join(contact_details)).strip()
+                                print("Telegram contact card extracted:", contact_name[:80], bool(contact_phone))
                             try:
                                 media = getattr(event.message, "media", None)
                                 if media:

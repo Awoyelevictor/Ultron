@@ -128,8 +128,12 @@ async def lifespan(app: FastAPI):
                                                 raise RuntimeError(call_payload.get("error") or "Voice call request was rejected")
                                         await event.respond("Your Telegram call is ringing. Answer it now.")
                                     except Exception as call_error:
-                                        print(f"Owner Telegram call command failed: {type(call_error).__name__}: {str(call_error)[:180]}")
-                                        await event.respond("I couldn't start the call. The voice request failed; try again shortly.")
+                                        error_text = str(call_error)
+                                        print(f"Owner Telegram call command failed: {type(call_error).__name__}: {error_text[:180]}")
+                                        if "monthly free character allowance exhausted" in error_text.lower():
+                                            await event.respond("I can't start a spoken call right now because the SONIVOX monthly free voice allowance has been used up. It resets at the start of next month. Text chat is still available.")
+                                        else:
+                                            await event.respond("I couldn't start the call. The voice request failed; try again shortly.")
                                     return
                                 if pending and normalized_private in ("confirm send", "confirm", "send it"):
                                     try:

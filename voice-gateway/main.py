@@ -150,32 +150,41 @@ async def lifespan(app: FastAPI):
                                     await event.respond("Pending message cancelled.")
                                     return
                                 match = re.search(
-                                    r"(?:message|text|tell|send\s+(?:a\s+)?message\s+to)\s+(?:(?:him|her|them|this\s+person|this\s+contact)\s+)?(?:at\s+)?(\+?\d[\d\s().-]{7,}\d)\s+(?:and\s+say|saying|say|:)\s+(.+)$",
+                                    r"(?:message|text|tell|send\s+(?:a\s+)?message\s+to)\s+(?:(?:him|her|them|this\s+person|this\s+contact)\s+)?(?:at\s+)?(@[A-Za-z0-9_]{5,}|\+?\d[\d\s().-]{7,}\d|\d{5,})\s+(?:and\s+say|saying|say|:)\s+(.+)$",
                                     message_text, re.IGNORECASE
                                 )
                                 if match:
-                                    phone = re.sub(r"[^+\d]", "", match.group(1))
+                                    recipient_ref = match.group(1).strip()
                                     body = match.group(2).strip()
-                                    if not phone.startswith("+") or len(re.sub(r"\D", "", phone)) < 10 or len(body) < 1:
-                                        await event.respond("Use an international phone number and include the exact message you want sent.")
+                                    if not body:
+                                        await event.respond("Include the exact message you want sent.")
                                         return
                                     try:
                                         recipient = None
-                                        try:
-                                            recipient = await telegram_client.get_entity(phone)
-                                        except Exception:
-                                            from telethon.tl.types import InputPhoneContact
-                                            client_id = int.from_bytes(os.urandom(8), "big") & ((1 << 63) - 1)
-                                            imported = await telegram_client.import_contacts([
-                                                InputPhoneContact(client_id=client_id, phone=phone, first_name="Telegram contact", last_name="")
-                                            ])
-                                            if imported.users:
-                                                recipient = imported.users[0]
+                                        if recipient_ref.startswith("@"):
+                                            recipient = await telegram_client.get_entity(recipient_ref)
+                                        elif recipient_ref.startswith("+"):
+                                            phone = re.sub(r"[^+\d]", "", recipient_ref)
+                                            if len(re.sub(r"\D", "", phone)) < 10:
+                                                await event.respond("Use a valid international phone number.")
+                                                return
+                                            try:
+                                                recipient = await telegram_client.get_entity(phone)
+                                            except Exception:
+                                                from telethon.tl.types import InputPhoneContact
+                                                client_id = int.from_bytes(os.urandom(8), "big") & ((1 << 63) - 1)
+                                                imported = await telegram_client.import_contacts([
+                                                    InputPhoneContact(client_id=client_id, phone=phone, first_name="Telegram contact", last_name="")
+                                                ])
+                                                if imported.users:
+                                                    recipient = imported.users[0]
+                                        else:
+                                            recipient = await telegram_client.get_entity(int(recipient_ref))
                                         if not recipient:
-                                            await event.respond("I couldn't resolve that number to a Telegram account. Save the number in my Telegram contacts first, then try again.")
+                                            await event.respond("I couldn't find that Telegram account. Check the username or number.")
                                             return
                                         if getattr(recipient, "bot", False) or getattr(recipient, "deleted", False):
-                                            await event.respond("That contact is not a reachable personal Telegram account.")
+                                            await event.respond("That account is not a reachable personal Telegram account.")
                                             return
                                         me = await telegram_client.get_me()
                                         if int(recipient.id) == int(me.id):
@@ -195,7 +204,7 @@ async def lifespan(app: FastAPI):
                                         )
                                     except Exception as lookup_error:
                                         print(f"Telegram contact lookup failed: {type(lookup_error).__name__}: {str(lookup_error)[:180]}")
-                                        await event.respond("I couldn't resolve that phone number. Check the country code and whether the number is registered on Telegram.")
+                                        await event.respond("I couldn't resolve that Telegram recipient: " + str(lookup_error)[:120])
                                     return
 
                             # Natural-language group administration. The requester and

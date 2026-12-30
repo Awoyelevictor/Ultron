@@ -1,4 +1,4 @@
-name: Keep ULTRON Telegram Services Awake
+name: Keep ULTRON Telegram Gateway Awake
 
 on:
   schedule:
@@ -12,27 +12,31 @@ permissions:
   contents: read
 
 concurrency:
-  group: ultron-keepalive
+  group: ultron-gateway-keepalive
   cancel-in-progress: true
 
 jobs:
-  keep-services-awake:
+  keep-gateway-awake:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 355
     steps:
-      - name: Wake and verify ULTRON Brain
+      - name: Keep the personal Telegram session alive
+        shell: bash
         run: |
-          curl --fail --silent --show-error \
-            --retry 3 --retry-all-errors --retry-delay 5 --max-time 30 \
-            https://ultron-telegram-ai.onrender.com/
-          echo
-      - name: Wake and verify Telegram gateway
-        run: |
-          curl --fail --silent --show-error \
-            --retry 3 --retry-all-errors --retry-delay 5 --max-time 30 \
-            https://ultron-voice-gateway.onrender.com/health
-          echo
-          echo "Telegram account connection:"
-          curl --fail --silent --show-error --max-time 20 \
-            https://ultron-voice-gateway.onrender.com/status
-          echo
+          set +e
+          end=$((SECONDS + 354 * 60))
+          while [ "$SECONDS" -lt "$end" ]; do
+            echo "Checking ULTRON Voice Gateway at $(date -u)"
+            if curl --fail --silent --show-error --retry 4 --retry-all-errors --retry-delay 5 --max-time 90 https://ultron-voice-gateway.onrender.com/health -o /tmp/ultron-health.json; then
+              cat /tmp/ultron-health.json
+              if jq -e '.telegram_connected == true and .telegram_authorized == true and .voice_transport_started == true' /tmp/ultron-health.json >/dev/null; then
+                echo "Telegram MTProto session and voice transport are connected."
+              else
+                echo "WARNING: Gateway is responding, but Telegram/voice connection is not ready yet."
+              fi
+            else
+              echo "WARNING: Gateway health check failed; the next check will retry."
+            fi
+            sleep 540
+          done
+          echo "Keep-alive window complete; the next scheduled run will take over."

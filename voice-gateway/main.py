@@ -190,7 +190,7 @@ async def lifespan(app: FastAPI):
                                 # These commands read only the Telegram dialogs belonging to this MTProto session.
                                 list_command = re.fullmatch(r"(?:/chats|/chatlist|show my chats|show your chats|list your chats|view your chats)(?:\s+(\d+))?", normalized_private)
                                 search_command = re.fullmatch(r"(?:/searchchat|search my chats|find in your chats)\s+(.+)", message_text, re.IGNORECASE)
-                                if list_command or search_command or re.search(r"\b(?:show|list|view)\s+(?:your\s+)?(?:chats|conversations|chat\s+list)\b|\bwho(?:'s| is)\s+on\s+your\s+chat\s+list\b", normalized_private):
+                                if list_command or search_command or re.search(r"\b(?:show|list|view|check)\s+(?:(?:me|my)\s+)?(?:your\s+own\s+|your\s+|own\s+)?(?:chats|conversations|chat\s+list)\b|\bwho(?:'s| is)\s+on\s+your\s+chat\s+list\b", normalized_private):
                                     try:
                                         own_dialogs = await telegram_client.get_dialogs(limit=200)
                                         rows = []

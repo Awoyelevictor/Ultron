@@ -771,7 +771,7 @@ async def lifespan(app: FastAPI):
                             )
                             try:
                                 await event.respond(
-                                    "My connection to the brain is unavailable. Try again shortly."
+                                    "ULTRON's boss is not around today. I'll be back when he is."
                                 )
                             except Exception:
                                 pass

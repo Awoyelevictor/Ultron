@@ -109,32 +109,26 @@ async def lifespan(app: FastAPI):
                                     pending = None
                                 normalized_private = " ".join(message_text.lower().split())
 
-                                # A bare @username from the owner means: look for this person
-                                # in ULTRON's own Telegram dialog list and remember the selection.
+                                # A bare @username is resolved through Telegram globally where permitted,
+                                # not restricted to ULTRON's existing dialogs.
                                 bare_username = re.fullmatch(r"@([A-Za-z0-9_]{5,})", message_text.strip())
                                 if bare_username:
-                                    wanted_username = bare_username.group(1).casefold()
+                                    username = bare_username.group(1)
                                     try:
-                                        dialogs = await telegram_client.get_dialogs(limit=300)
-                                        found = None
-                                        for dialog in dialogs:
-                                            entity = dialog.entity
-                                            if (getattr(entity, "username", None) or "").casefold() == wanted_username:
-                                                found = entity
-                                                break
-                                        if not found:
-                                            await event.respond("I checked my own Telegram chat list and couldn't find @" + bare_username.group(1) + ".")
+                                        found = await telegram_client.get_entity("@" + username)
+                                        if getattr(found, "bot", False) or getattr(found, "deleted", False):
+                                            await event.respond("That username does not resolve to a reachable personal account.")
                                             return
                                         label = " ".join(part for part in (getattr(found, "first_name", "") or "", getattr(found, "last_name", "") or "") if part).strip()
                                         if not label:
-                                            label = "@" + bare_username.group(1)
+                                            label = "@" + username
                                         pending_outbound_recipients[pending_key] = {
                                             "user_id": int(found.id), "label": label, "created_at": time.time()
                                         }
-                                        await event.respond("Yes — @" + bare_username.group(1) + " is in my Telegram chat list. What would you like me to say?")
-                                    except Exception as dialog_error:
-                                        print(f"Telegram username dialog lookup failed: {type(dialog_error).__name__}: {str(dialog_error)[:160]}")
-                                        await event.respond("I couldn't search my Telegram chat list right now.")
+                                        await event.respond("I resolved @" + username + " through Telegram. What would you like me to say?")
+                                    except Exception as lookup_error:
+                                        print(f"Telegram global username lookup failed: {type(lookup_error).__name__}: {str(lookup_error)[:160]}")
+                                        await event.respond("Telegram couldn't resolve @" + username + ". Check the exact public username; some accounts cannot be found because of privacy or availability.")
                                     return
 
                                 selected = pending_outbound_recipients.get(pending_key)
@@ -193,24 +187,43 @@ async def lifespan(app: FastAPI):
                                     pending_outbound_messages.pop(pending_key, None)
                                     await event.respond("Pending message cancelled.")
                                     return
-                                # ULTRON searches his OWN Telegram dialogs, not the owner's chat list.
-                                if re.search(r"\b(?:show|list|view)\s+(?:your\s+)?(?:chats|conversations|chat\s+list)\b|\bwho(?:'s| is)\s+on\s+your\s+chat\s+list\b", normalized_private):
+                                # These commands read only the Telegram dialogs belonging to this MTProto session.
+                                list_command = re.fullmatch(r"(?:/chats|/chatlist|show my chats|show your chats|list your chats|view your chats)(?:\s+(\d+))?", normalized_private)
+                                search_command = re.fullmatch(r"(?:/searchchat|search my chats|find in your chats)\s+(.+)", message_text, re.IGNORECASE)
+                                if list_command or search_command or re.search(r"\b(?:show|list|view)\s+(?:your\s+)?(?:chats|conversations|chat\s+list)\b|\bwho(?:'s| is)\s+on\s+your\s+chat\s+list\b", normalized_private):
                                     try:
-                                        own_dialogs = await telegram_client.get_dialogs(limit=100)
+                                        own_dialogs = await telegram_client.get_dialogs(limit=200)
                                         rows = []
                                         for dialog in own_dialogs:
                                             entity = dialog.entity
                                             if getattr(entity, "bot", False) or getattr(entity, "deleted", False):
                                                 continue
                                             title = (dialog.name or getattr(entity, "username", None) or str(dialog.id)).strip()
-                                            rows.append(title)
-                                        preview = rows[:35]
-                                        reply = "These are conversations on my Telegram account:\n" + "\n".join("• " + name for name in preview)
-                                        if len(rows) > len(preview):
-                                            reply += f"\n…and {len(rows) - len(preview)} more."
-                                        await event.respond(reply if rows else "My Telegram account has no visible conversations yet.")
+                                            username = getattr(entity, "username", None)
+                                            rows.append((title, username, dialog.id))
+                                        if search_command:
+                                            query = " ".join(search_command.group(1).casefold().lstrip("@").split())
+                                            rows = [row for row in rows if query in row[0].casefold() or query in (row[1] or "").casefold()]
+                                            page = 1
+                                        else:
+                                            page = int(list_command.group(1) or 1) if list_command else 1
+                                        page = max(1, min(page, max(1, (len(rows) + 29) // 30)))
+                                        start = (page - 1) * 30
+                                        selected_rows = rows[start:start + 30]
+                                        if search_command:
+                                            heading = "Matches in my own Telegram chats"
+                                        else:
+                                            heading = f"My Telegram chats — page {page}/{max(1, (len(rows) + 29) // 30)}"
+                                        lines = [heading]
+                                        for title, username, dialog_id in selected_rows:
+                                            lines.append("• " + title + (("  @" + username) if username else ""))
+                                        if not selected_rows:
+                                            lines.append("No matching conversations found in my own Telegram chat list." if search_command else "My Telegram account has no visible conversations.")
+                                        elif not search_command and len(rows) > 30:
+                                            lines.append("Use /chats " + str(page + 1) + " for the next page." if page * 30 < len(rows) else "You are viewing the last page.")
+                                        await event.respond("\n".join(lines))
                                     except Exception as dialog_error:
-                                        print(f"Telegram dialog listing failed: {type(dialog_error).__name__}: {str(dialog_error)[:160]}")
+                                        print(f"Telegram dialog listing/search failed: {type(dialog_error).__name__}: {str(dialog_error)[:160]}")
                                         await event.respond("I couldn't load my Telegram chat list just now.")
                                     return
 
